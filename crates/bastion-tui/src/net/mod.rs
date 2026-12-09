@@ -1,0 +1,142 @@
+mod dns;
+mod l4;
+mod overview;
+mod proxy;
+mod wg;
+
+use crate::{app::*, form::Form, theme::*};
+use anyhow::{bail, Result};
+use bastion_core::service::{Service, Status};
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent},
+    layout::{Constraint, Layout, Rect},
+    style::Style,
+    text::{Line, Span},
+    widgets::{Paragraph, Tabs, TableState},
+    Frame,
+};
+
+pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
+    let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(5)]).split(r);
+    let titles: Vec<Line> = NetTab::ALL.iter().map(|t| Line::from(format!(" {} ", t.title()))).collect();
+    let idx = NetTab::ALL.iter().position(|t| *t == app.tab).unwrap();
+    f.render_widget(
+        Tabs::new(titles).select(idx).style(dim()).highlight_style(bold(ACCENT).add_modifier(ratatui::style::Modifier::UNDERLINED)).divider(Span::styled("│", Style::default().fg(BORDER))),
+        rows[0],
+    );
+    match app.tab {
+        NetTab::Overview => overview::draw(app, f, rows[1]),
+        NetTab::Proxy => proxy::draw(app, f, rows[1]),
+        NetTab::L4 => l4::draw(app, f, rows[1]),
+        NetTab::Wireguard => wg::draw(app, f, rows[1]),
+        NetTab::Dns => dns::draw(app, f, rows[1]),
+    }
+}
+
+pub fn key(app: &mut App, k: KeyEvent) {
+    let idx = NetTab::ALL.iter().position(|t| *t == app.tab).unwrap() as i32;
+    match k.code {
+        KeyCode::Right | KeyCode::Char('l') => { app.tab = NetTab::ALL[((idx + 1) % 5) as usize]; return; }
+        KeyCode::Left | KeyCode::Char('h') => { app.tab = NetTab::ALL[((idx + 4) % 5) as usize]; return; }
+        KeyCode::Char(c @ '1'..='5') => { app.tab = NetTab::ALL[c as usize - '1' as usize]; return; }
+        _ => {}
+    }
+    match app.tab {
+        NetTab::Overview => {}
+        NetTab::Proxy => proxy::key(app, k),
+        NetTab::L4 => l4::key(app, k),
+        NetTab::Wireguard => wg::key(app, k),
+        NetTab::Dns => dns::key(app, k),
+    }
+}
+
+pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
+    match id {
+        FormId::App(i) => proxy::submit_app(app, *i, form),
+        FormId::ProxySettings => proxy::submit_settings(app, form),
+        FormId::Route(i) => l4::submit_route(app, *i, form),
+        FormId::L4Settings => l4::submit_settings(app, form),
+        FormId::WgIface => wg::submit_iface(app, form),
+        FormId::WgClient(i) => wg::submit_client(app, *i, form),
+        FormId::DnsCustom => dns::submit_custom(app, form),
+    }
+}
+
+pub fn run_action(app: &mut App, a: Action) {
+    match a {
+        Action::DeleteApp(i) => { if i < app.cfg.proxy.apps.len() { app.cfg.proxy.apps.remove(i); proxy::applied(app); } }
+        Action::DeleteRoute(i) => { if i < app.cfg.l4.routes.len() { app.cfg.l4.routes.remove(i); l4::applied(app); } }
+        Action::DeleteIface(i) => { if i < app.cfg.wireguard.interfaces.len() { app.cfg.wireguard.interfaces.remove(i); app.save(); app.say("interface removed from Bastion (a running tunnel stays up until you bring it down)", true); } }
+        Action::DeletePeer(i, p) => {
+            if let Some(ifc) = app.cfg.wireguard.interfaces.get_mut(i) { if p < ifc.peers.len() { ifc.peers.remove(p); } }
+            wg::rewrite(app, i);
+        }
+    }
+    clamp(app);
+}
+
+fn clamp(app: &mut App) {
+    fn fix(s: &mut TableState, len: usize) { s.select(if len == 0 { None } else { Some(s.selected().unwrap_or(0).min(len - 1)) }); }
+    fix(&mut app.sel_app, app.cfg.proxy.apps.len());
+    fix(&mut app.sel_route, app.cfg.l4.routes.len());
+    fix(&mut app.sel_iface, app.cfg.wireguard.interfaces.len());
+    fix(&mut app.sel_peer, app.cfg.wireguard.interfaces.get(app.sel_iface.selected().unwrap_or(0)).map_or(0, |i| i.peers.len()));
+}
+
+/// Move a selection up/down with Up/Down/j/k. Returns true if the key was consumed.
+pub fn nav(s: &mut TableState, len: usize, k: KeyEvent) -> bool {
+    if len == 0 { return false; }
+    let cur = s.selected().unwrap_or(0);
+    match k.code {
+        KeyCode::Down | KeyCode::Char('j') => s.select(Some((cur + 1).min(len - 1))),
+        KeyCode::Up | KeyCode::Char('k') => s.select(Some(cur.saturating_sub(1))),
+        _ => return false,
+    }
+    true
+}
+
+pub fn svc_toggle(app: &mut App, svc: Service) {
+    match svc.status(&app.home) {
+        Status::Running(_) => match svc.stop(&app.home) { Ok(()) => app.say(format!("{} stopped", svc.id()), true), Err(e) => app.say(format!("{e:#}"), false) },
+        Status::Stopped => match svc.start(&app.home, &app.cfg) { Ok(p) => app.say(format!("{} started (pid {p}); it keeps running if you close the dashboard", svc.id()), true), Err(e) => app.say(format!("{e:#}"), false) },
+    }
+}
+
+pub fn svc_install(app: &mut App, svc: Service) {
+    let h = app.home.clone();
+    app.spawn(&format!("downloading {}", svc.id()), move || svc.install(&h));
+}
+
+/// The status card shared by both proxy tabs.
+pub fn svc_card(app: &App, svc: Service, extra: Vec<Span<'static>>) -> Paragraph<'static> {
+    let st = svc.status(&app.home);
+    let (pill_s, detail) = match st {
+        Status::Running(pid) => (pill("● running", GOOD), format!("  pid {pid} · up {}", svc.uptime(&app.home).map(dur).unwrap_or_default())),
+        Status::Stopped => (pill("○ stopped", BAD), String::new()),
+    };
+    let bin = match svc.binary(&app.home) {
+        Some(p) => Span::styled(p.display().to_string(), dim()),
+        None => Span::styled("not installed, press i to download the latest release", bold(WARN)),
+    };
+    let mut l1 = vec![Span::raw(" "), pill_s, Span::styled(detail, Style::default().fg(TEXT))];
+    l1.extend(extra);
+    let l2 = Line::from(vec![Span::styled(" binary  ", dim()), bin]);
+    let l3 = Line::from(vec![Span::styled(" config  ", dim()), Span::styled(format!("{} (auto-reloaded)", svc.config_path(&app.home).display()), dim())]);
+    Paragraph::new(vec![Line::from(l1), l2, l3]).block(panel(svc.title(), true))
+}
+
+pub fn log_panel(app: &App, svc: Service, r: Rect, f: &mut Frame) {
+    let n = r.height.saturating_sub(2) as usize;
+    let lines = svc.tail_log(&app.home, n);
+    let body: Vec<Line> = if lines.is_empty() { vec![Line::from(Span::styled(" no log output yet", dim()))] } else {
+        lines.into_iter().map(|l| {
+            let c = if l.contains("ERROR") || l.contains("error") { BAD } else if l.contains("WARN") { WARN } else { DIM };
+            Line::from(Span::styled(format!(" {l}"), Style::default().fg(c)))
+        }).collect()
+    };
+    f.render_widget(Paragraph::new(body).block(panel(format!("{} log", svc.id()), false)), r);
+}
+
+pub fn csv(s: &str) -> Vec<String> { s.split([',', ' ']).map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect() }
+
+pub fn need(cond: bool, msg: &str) -> Result<()> { if cond { Ok(()) } else { bail!("{msg}") } }

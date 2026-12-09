@@ -1,0 +1,96 @@
+use super::*;
+use crate::form::Field;
+use bastion_core::l4::{L4Balance, Proto, Route};
+use ratatui::widgets::{Cell, Row, Table};
+
+pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
+    let rows = Layout::vertical([Constraint::Length(5), Constraint::Min(5), Constraint::Length(9)]).split(r);
+    let c = &app.cfg.l4;
+    let extra = vec![Span::styled(format!("   listens :{} · PROXY protocol {}", c.listen_port, if c.send_proxy_protocol { "on" } else { "off" }), dim())];
+    f.render_widget(svc_card(app, Service::RpxyL4, extra), rows[0]);
+
+    let head = Row::new(["Route", "Protocol", "Match", "Targets", "Balance"].map(|h| Cell::from(h).style(dim())));
+    let body: Vec<Row> = c.routes.iter().map(|r| {
+        let m = if r.server_names.is_empty() { "any".to_string() } else { r.server_names.join(",") };
+        Row::new(vec![
+            Cell::from(r.name.clone()).style(bold(TEXT)),
+            Cell::from(format!("{} {}", r.protocol.as_str(), if r.protocol.is_udp() { "udp" } else { "tcp" })).style(Style::default().fg(ACCENT2)),
+            Cell::from(m), Cell::from(r.targets.join(", ")), Cell::from(r.load_balance.as_str()).style(dim()),
+        ])
+    }).collect();
+    let title = format!("Routes ({})   n new · e edit · d delete · p settings · s start/stop · i install", c.routes.len());
+    if body.is_empty() {
+        f.render_widget(Paragraph::new(vec![
+            Line::raw(""),
+            Line::from(Span::styled("  One public port, many services. Press n to add a route, e.g.:", bold(TEXT))),
+            Line::from(Span::styled("   ssh → 10.0.0.2:22   ·   wireguard → 127.0.0.1:51820   ·   tls (SNI mail.example.org) → mail server", dim())),
+            Line::from(Span::styled("  Traffic that matches no route is dropped, which keeps the port clean.", dim())),
+        ]).block(panel(title, true)), rows[1]);
+    } else {
+        f.render_stateful_widget(Table::new(body, [Constraint::Length(14), Constraint::Length(14), Constraint::Length(24), Constraint::Min(20), Constraint::Length(14)]).header(head).row_highlight_style(selected()).block(panel(title, true)), rows[1], &mut app.sel_route);
+    }
+    log_panel(app, Service::RpxyL4, rows[2], f);
+}
+
+pub fn key(app: &mut App, k: KeyEvent) {
+    let n = app.cfg.l4.routes.len();
+    if nav(&mut app.sel_route, n, k) { return; }
+    let sel = app.sel_route.selected();
+    match k.code {
+        KeyCode::Char('n') => open_route_form(app, None),
+        KeyCode::Char('e') | KeyCode::Enter => if let Some(i) = sel { if i < n { open_route_form(app, Some(i)) } },
+        KeyCode::Char('d') => if let Some(i) = sel { if i < n { app.modal = Modal::Confirm(format!("Delete route '{}'?", app.cfg.l4.routes[i].name), Action::DeleteRoute(i)); } },
+        KeyCode::Char('s') => svc_toggle(app, Service::RpxyL4),
+        KeyCode::Char('i') => svc_install(app, Service::RpxyL4),
+        KeyCode::Char('p') => {
+            let c = &app.cfg.l4;
+            app.modal = Modal::Form(FormId::L4Settings, Form::new("L4 proxy settings", vec![
+                Field::text("Listen port", c.listen_port.to_string(), "the single public port everything arrives on"),
+                Field::toggle("PROXY proto", c.send_proxy_protocol, "tell backends (e.g. the HTTP proxy) the real client IP; backend must expect it"),
+            ]));
+        }
+        _ => {}
+    }
+}
+
+fn open_route_form(app: &mut App, idx: Option<usize>) {
+    let r = idx.map(|i| app.cfg.l4.routes[i].clone());
+    app.modal = Modal::Form(FormId::Route(idx), Form::new(if idx.is_some() { "Edit route" } else { "New route" }, vec![
+        Field::text("Name", r.as_ref().map(|r| r.name.clone()).unwrap_or_default(), "short label, e.g. ssh"),
+        Field::choice("Protocol", &Proto::ALL.map(|p| p.as_str()), r.as_ref().map_or("tls", |r| r.protocol.as_str()), "what the incoming traffic looks like"),
+        Field::text("Targets", r.as_ref().map(|r| r.targets.join(", ")).unwrap_or_default(), "host:port, comma separated"),
+        Field::choice("Balance", &L4Balance::ALL.map(|b| b.as_str()), r.as_ref().map_or("source_ip", |r| r.load_balance.as_str()), "for several targets"),
+        Field::text("SNI names", r.as_ref().map(|r| r.server_names.join(", ")).unwrap_or_default(), "tls/quic only: route by server name (optional)"),
+        Field::text("ALPN", r.as_ref().map(|r| r.alpn.join(", ")).unwrap_or_default(), "tls/quic only: e.g. h2, h3 (optional)"),
+    ]));
+}
+
+pub fn submit_route(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
+    need(!f.get(0).is_empty(), "name is required")?;
+    let targets = csv(f.get(2));
+    need(!targets.is_empty(), "add at least one target")?;
+    need(targets.iter().all(|t| t.rsplit_once(':').is_some_and(|(_, p)| p.parse::<u16>().is_ok())), "each target must look like host:port")?;
+    let route = Route {
+        name: f.get(0).into(), protocol: Proto::parse(f.get(1)).unwrap_or(Proto::Tls), targets,
+        load_balance: L4Balance::ALL.into_iter().find(|b| b.as_str() == f.get(3)).unwrap_or_default(),
+        server_names: csv(f.get(4)), alpn: csv(f.get(5)),
+    };
+    match idx { Some(i) => app.cfg.l4.routes[i] = route, None => { app.cfg.l4.routes.push(route); app.sel_route.select(Some(app.cfg.l4.routes.len() - 1)); } }
+    applied(app);
+    Ok(())
+}
+
+pub fn submit_settings(app: &mut App, f: &mut Form) -> Result<()> {
+    app.cfg.l4.listen_port = f.get(0).parse().map_err(|_| anyhow::anyhow!("port must be a number"))?;
+    app.cfg.l4.send_proxy_protocol = f.yes(1);
+    applied(app);
+    Ok(())
+}
+
+pub fn applied(app: &mut App) {
+    app.save();
+    match Service::RpxyL4.write_config(&app.home, &app.cfg) {
+        Ok(_) => { let running = matches!(Service::RpxyL4.status(&app.home), Status::Running(_)); app.say(if running { "saved · rpxy-l4 is reloading the new config" } else { "saved · press s to start rpxy-l4" }, true) }
+        Err(e) => app.say(format!("saved, but not applied: {e:#}"), false),
+    }
+}

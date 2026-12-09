@@ -176,3 +176,17 @@ pub fn peer_stats(iface: &str) -> Vec<PeerStat> {
         Some(PeerStat { public_key: f[0].into(), last_handshake: f[4].parse().ok()?, rx: f[5].parse().ok()?, tx: f[6].parse().ok()? })
     }).collect()
 }
+
+/// Apply config changes to a running interface without dropping connections.
+pub fn reload(iface: &str, conf: &std::path::Path) -> Result<()> {
+    let stripped = std::process::Command::new("wg-quick").arg("strip").arg(conf).output()
+        .map_err(|e| anyhow::anyhow!("could not run wg-quick ({e})"))?;
+    if !stripped.status.success() { bail!("{}", String::from_utf8_lossy(&stripped.stderr).trim()); }
+    let tmp = conf.with_extension("stripped");
+    write_private(&tmp, &String::from_utf8_lossy(&stripped.stdout))?;
+    let out = std::process::Command::new("wg").arg("syncconf").arg(iface).arg(&tmp).output()
+        .map_err(|e| anyhow::anyhow!("could not run wg ({e})"))?;
+    let _ = std::fs::remove_file(&tmp);
+    if !out.status.success() { bail!("{}", String::from_utf8_lossy(&out.stderr).trim()); }
+    Ok(())
+}

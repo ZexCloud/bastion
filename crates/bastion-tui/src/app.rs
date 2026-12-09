@@ -1,0 +1,297 @@
+use crate::{form::{Form, Outcome}, net, term::Terminals, theme::*};
+use bastion_core::{netinfo, Config, Home};
+use ratatui::{
+    crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    layout::{Constraint, Layout, Rect},
+    style::Style,
+    text::{Line, Span},
+    widgets::{Clear, List, ListItem, ListState, Paragraph, TableState, Wrap},
+    Frame,
+};
+use std::{collections::{HashMap, VecDeque}, sync::mpsc, time::Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Module { Networking, Terminal, Mail, Files, Git, Containers }
+
+impl Module {
+    pub const ALL: [Module; 6] = [Self::Networking, Self::Terminal, Self::Mail, Self::Files, Self::Git, Self::Containers];
+    pub fn title(self) -> &'static str {
+        match self { Self::Networking => "Networking", Self::Terminal => "Terminal", Self::Mail => "Mail & Cloud", Self::Files => "Files", Self::Git => "Git", Self::Containers => "Containers" }
+    }
+    pub fn icon(self) -> &'static str {
+        match self { Self::Networking => "◈", Self::Terminal => "▣", Self::Mail => "✉", Self::Files => "▤", Self::Git => "⑂", Self::Containers => "▦" }
+    }
+    pub fn ready(self) -> bool { matches!(self, Self::Networking | Self::Terminal) }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NetTab { Overview, Proxy, L4, Wireguard, Dns }
+impl NetTab {
+    pub const ALL: [NetTab; 5] = [Self::Overview, Self::Proxy, Self::L4, Self::Wireguard, Self::Dns];
+    pub fn title(self) -> &'static str {
+        match self { Self::Overview => "Overview", Self::Proxy => "HTTP proxy", Self::L4 => "L4 proxy", Self::Wireguard => "WireGuard", Self::Dns => "DNS" }
+    }
+}
+
+/// What a submitted form means.
+#[derive(Clone)]
+pub enum FormId { App(Option<usize>), ProxySettings, Route(Option<usize>), L4Settings, WgIface, WgClient(usize), DnsCustom }
+
+#[derive(Clone)]
+pub enum Action { DeleteApp(usize), DeleteRoute(usize), DeleteIface(usize), DeletePeer(usize, usize) }
+
+pub enum Modal {
+    None,
+    Form(FormId, Form),
+    Confirm(String, Action),
+    Text { title: String, lines: Vec<String>, scroll: u16 },
+}
+
+pub struct Msg { pub text: String, pub good: bool, pub at: Instant }
+
+pub struct App {
+    pub home: Home,
+    pub cfg: Config,
+    pub module: Module,
+    pub tab: NetTab,
+    pub modal: Modal,
+    pub msg: Option<Msg>,
+    pub quit: bool,
+    pub tx: mpsc::Sender<Job>,
+    pub rx: mpsc::Receiver<Job>,
+    // selections
+    pub sel_app: TableState, pub sel_route: TableState, pub sel_iface: TableState, pub sel_peer: TableState, pub sel_preset: TableState,
+    // live data
+    pub ifaces: Vec<netinfo::Iface>,
+    pub rates: HashMap<String, (u64, u64)>,
+    pub hist: HashMap<String, (VecDeque<u64>, VecDeque<u64>)>,
+    pub listeners: Vec<netinfo::Listener>,
+    pub wg_stats: HashMap<String, Vec<bastion_core::wg::PeerStat>>,
+    pub last_sample: Instant,
+    pub terms: Terminals,
+    pub busy: Option<String>,
+}
+
+/// Results of background work.
+pub enum Job { Done(String), Failed(String) }
+
+impl App {
+    pub fn new(home: Home, cfg: Config) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let sel = || { let mut s = TableState::default(); s.select(Some(0)); s };
+        let mut a = App {
+            terms: Terminals::default(), home, cfg, module: Module::Networking, tab: NetTab::Overview, modal: Modal::None, msg: None, quit: false, tx, rx,
+            sel_app: sel(), sel_route: sel(), sel_iface: sel(), sel_peer: sel(), sel_preset: sel(),
+            ifaces: vec![], rates: HashMap::new(), hist: HashMap::new(), listeners: vec![], wg_stats: HashMap::new(), last_sample: Instant::now(), busy: None,
+        };
+        a.sample();
+        a
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, good: bool) { self.msg = Some(Msg { text: text.into(), good, at: Instant::now() }); }
+
+    pub fn save(&mut self) {
+        if let Err(e) = self.cfg.save(&self.home) { self.say(format!("could not save config: {e:#}"), false); }
+    }
+
+    /// Run slow work (downloads, wg-quick) off the UI thread.
+    pub fn spawn(&mut self, what: &str, f: impl FnOnce() -> anyhow::Result<String> + Send + 'static) {
+        if self.busy.is_some() { self.say("busy, wait for the current task", false); return; }
+        self.busy = Some(what.into());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || { let _ = tx.send(match f() { Ok(s) => Job::Done(s), Err(e) => Job::Failed(format!("{e:#}")) }); });
+    }
+
+    /// Called about once a second and on any event.
+    pub fn tick(&mut self) {
+        while let Ok(j) = self.rx.try_recv() {
+            self.busy = None;
+            match j { Job::Done(s) => self.say(s, true), Job::Failed(s) => self.say(s, false) }
+        }
+        if self.last_sample.elapsed().as_millis() >= 1000 { self.sample(); }
+        if let Some(m) = &self.msg { if m.at.elapsed().as_secs() > 12 { self.msg = None; } }
+    }
+
+    fn sample(&mut self) {
+        let dt = self.last_sample.elapsed().as_secs_f64().max(0.2);
+        let new = netinfo::interfaces();
+        for i in &new {
+            if let Some(old) = self.ifaces.iter().find(|o| o.name == i.name) {
+                let r = (i.rx.saturating_sub(old.rx) as f64 / dt) as u64;
+                let t = (i.tx.saturating_sub(old.tx) as f64 / dt) as u64;
+                self.rates.insert(i.name.clone(), (r, t));
+                let h = self.hist.entry(i.name.clone()).or_default();
+                h.0.push_back(r); h.1.push_back(t);
+                while h.0.len() > 120 { h.0.pop_front(); h.1.pop_front(); }
+            }
+        }
+        self.ifaces = new;
+        // listeners are costlier (walks /proc); only needed on the overview
+        if self.module == Module::Networking && self.tab == NetTab::Overview || self.listeners.is_empty() { self.listeners = netinfo::listeners(); }
+        let names: Vec<String> = self.cfg.wireguard.interfaces.iter().filter(|i| i.is_up()).map(|i| i.name.clone()).collect();
+        self.wg_stats.clear();
+        if self.module == Module::Networking && self.tab == NetTab::Wireguard {
+            for n in names { let st = bastion_core::wg::peer_stats(&n); self.wg_stats.insert(n, st); }
+        }
+        self.last_sample = Instant::now();
+    }
+
+    // ---------------------------------------------------------------- input
+
+    pub fn key(&mut self, k: KeyEvent) {
+        if k.kind == KeyEventKind::Release { return; }
+        // modal first
+        match std::mem::replace(&mut self.modal, Modal::None) {
+            Modal::None => {}
+            Modal::Form(id, mut form) => {
+                match form.key(k) {
+                    Outcome::Pending => self.modal = Modal::Form(id, form),
+                    Outcome::Cancel => {}
+                    Outcome::Submit => match net::submit(self, &id, &mut form) {
+                        Ok(()) => {}
+                        Err(e) => { form.error = format!("{e:#}"); self.modal = Modal::Form(id, form); }
+                    },
+                }
+                return;
+            }
+            Modal::Confirm(t, a) => {
+                match k.code {
+                    KeyCode::Char('y') | KeyCode::Enter => net::run_action(self, a),
+                    KeyCode::Char('n') | KeyCode::Esc => {}
+                    _ => self.modal = Modal::Confirm(t, a),
+                }
+                return;
+            }
+            Modal::Text { title, lines, mut scroll } => {
+                match k.code {
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {}
+                    KeyCode::Down | KeyCode::Char('j') => { scroll += 1; self.modal = Modal::Text { title, lines, scroll } }
+                    KeyCode::Up | KeyCode::Char('k') => { scroll = scroll.saturating_sub(1); self.modal = Modal::Text { title, lines, scroll } }
+                    _ => self.modal = Modal::Text { title, lines, scroll },
+                }
+                return;
+            }
+        }
+
+        // global module switching works everywhere, even inside the terminal
+        if let KeyCode::F(n) = k.code {
+            if let Some(m) = Module::ALL.get(n as usize - 1) { self.module = *m; }
+            return;
+        }
+        if self.module == Module::Terminal {
+            self.terms.key(k, &self.cfg);
+            return;
+        }
+        match k.code {
+            KeyCode::Char('q') => { self.quit = true; return; }
+            KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => { self.quit = true; return; }
+            KeyCode::Tab => { self.cycle(1); return; }
+            KeyCode::BackTab => { self.cycle(-1); return; }
+            _ => {}
+        }
+        if self.module == Module::Networking { net::key(self, k); }
+    }
+
+    fn cycle(&mut self, d: i32) {
+        let i = Module::ALL.iter().position(|m| *m == self.module).unwrap() as i32;
+        self.module = Module::ALL[((i + d).rem_euclid(Module::ALL.len() as i32)) as usize];
+    }
+
+    pub fn paste(&mut self, s: &str) {
+        if let Modal::Form(_, f) = &mut self.modal {
+            if let crate::form::Kind::Text = f.fields[f.focus].kind { f.fields[f.focus].value.push_str(s.trim_end()); }
+        } else if self.module == Module::Terminal { self.terms.paste(s); }
+    }
+
+    // --------------------------------------------------------------- render
+
+    pub fn draw(&mut self, f: &mut Frame) {
+        let area = f.area();
+        f.render_widget(Block0, area);
+        let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(5), Constraint::Length(1)]).split(area);
+        self.header(f, rows[0]);
+        let cols = Layout::horizontal([Constraint::Length(22), Constraint::Min(20)]).split(rows[1]);
+        self.sidebar(f, cols[0]);
+        match self.module {
+            Module::Networking => net::draw(self, f, cols[1]),
+            Module::Terminal => { let c = self.cfg.clone(); self.terms.draw(f, cols[1], &c) }
+            m => planned(f, cols[1], m),
+        }
+        self.footer(f, rows[2]);
+        match &self.modal {
+            Modal::None => {}
+            Modal::Form(_, form) => form.render(f, area),
+            Modal::Confirm(t, _) => {
+                let w = (t.chars().count() as u16 + 8).clamp(30, area.width);
+                let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + area.height / 2 - 2, width: w, height: 5 };
+                f.render_widget(Clear, r);
+                f.render_widget(Paragraph::new(vec![Line::raw(""), Line::from(Span::styled(t.clone(), bold(WARN))).centered(), hints(&[("y", "yes"), ("n", "no")]).centered()]).block(panel("Confirm", true)), r);
+            }
+            Modal::Text { title, lines, scroll } => {
+                let w = (lines.iter().map(|l| l.chars().count()).max().unwrap_or(20) as u16 + 4).clamp(40, area.width);
+                let h = (lines.len() as u16 + 4).clamp(8, area.height);
+                let r = Rect { x: area.x + (area.width - w) / 2, y: area.y + (area.height - h) / 2, width: w, height: h };
+                f.render_widget(Clear, r);
+                let body: Vec<Line> = lines.iter().map(|l| Line::raw(l.clone())).collect();
+                f.render_widget(Paragraph::new(body).scroll((*scroll, 0)).block(panel(title.clone(), true)), r);
+            }
+        }
+    }
+
+    fn header(&self, f: &mut Frame, r: Rect) {
+        let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+        let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+        let load = load.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+        let up = std::fs::read_to_string("/proc/uptime").ok().and_then(|s| s.split_whitespace().next().and_then(|x| x.parse::<f64>().ok())).map(|s| dur(s as u64)).unwrap_or_default();
+        let left = Line::from(vec![Span::styled(" ◆ BASTION ", bold(ACCENT)), Span::styled(format!("{}", host.trim()), bold(TEXT))]);
+        f.render_widget(Paragraph::new(left).style(Style::default().bg(PANEL)), r);
+        let right = Line::from(vec![Span::styled(format!("load {load}   up {up} "), dim())]).right_aligned();
+        f.render_widget(Paragraph::new(right).style(Style::default().bg(PANEL)), r);
+    }
+
+    fn sidebar(&self, f: &mut Frame, r: Rect) {
+        let items: Vec<ListItem> = Module::ALL.iter().enumerate().map(|(i, m)| {
+            let on = *m == self.module;
+            let style = if on { selected() } else if m.ready() { Style::default().fg(TEXT) } else { dim() };
+            let tag = if m.ready() { Span::raw("") } else { Span::styled(" soon", Style::default().fg(BORDER)) };
+            ListItem::new(Line::from(vec![Span::styled(format!(" F{} ", i + 1), dim()), Span::styled(format!("{} {}", m.icon(), m.title()), style), tag])).style(if on { selected() } else { Style::default() })
+        }).collect();
+        let mut st = ListState::default();
+        f.render_stateful_widget(List::new(items).block(panel("Goals", false)), r, &mut st);
+    }
+
+    fn footer(&self, f: &mut Frame, r: Rect) {
+        let line = if let Some(b) = &self.busy {
+            Line::from(Span::styled(format!(" ⏳ {b}…"), bold(WARN)))
+        } else if let Some(m) = &self.msg {
+            Line::from(Span::styled(format!(" {} {}", if m.good { "✓" } else { "✗" }, m.text.lines().next().unwrap_or("")), bold(if m.good { GOOD } else { BAD })))
+        } else {
+            let mut h = vec![("F1-F6", "goals"), ("Tab", "next goal")];
+            if self.module == Module::Networking { h.push(("←/→", "section")); h.push(("↑/↓", "select")); }
+            h.push(("q", "quit (services keep running)"));
+            hints(&h)
+        };
+        f.render_widget(Paragraph::new(line).style(Style::default().bg(PANEL)), r);
+    }
+}
+
+struct Block0;
+impl ratatui::widgets::Widget for Block0 {
+    fn render(self, area: Rect, buf: &mut ratatui::buffer::Buffer) { buf.set_style(area, base()); }
+}
+
+fn planned(f: &mut Frame, r: Rect, m: Module) {
+    let (what, bullets): (&str, &[&str]) = match m {
+        Module::Mail => ("Stalwart: mail, calendars, contacts and file storage", &["install + supervise stalwart", "domains, accounts, aliases, DKIM/SPF/DMARC helper", "queue + delivery log viewer", "calendar & contacts users, WebDAV storage quotas"]),
+        Module::Files => ("Files & storage", &["Stalwart file storage browser", "backups and snapshots", "disk usage at a glance"]),
+        Module::Git => ("Git hosting", &["waits for the Rust git host being built in another session", "repos, users, SSH keys, hooks"]),
+        Module::Containers => ("Container images for anything else", &["pure-Rust OCI runtime (youki / similar) evaluation", "pull images, run, logs, volumes", "wire containers to the proxy automatically"]),
+        _ => ("", &[]),
+    };
+    let mut lines = vec![Line::raw(""), Line::from(Span::styled(format!("  {}  {}", m.icon(), m.title()), bold(ACCENT))), Line::from(Span::styled(format!("  {what}"), Style::default().fg(TEXT))), Line::raw("")];
+    lines.push(Line::from(Span::styled("  Planned", bold(ACCENT2))));
+    for b in bullets { lines.push(Line::from(vec![Span::styled("   ○ ", dim()), Span::raw(*b)])); }
+    lines.push(Line::raw(""));
+    lines.push(Line::from(Span::styled("  Every goal is its own module and works on its own; this one is not built yet.", dim())));
+    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(panel(m.title(), true)), r);
+}
