@@ -5,7 +5,11 @@ mod term;
 mod theme;
 
 use anyhow::Result;
-use bastion_core::{config::Addon, service::{Service, Status}, Config, Home};
+use bastion_core::{
+    Config, Home,
+    config::Addon,
+    service::{Service, Status},
+};
 use clap::{Parser, Subcommand};
 use ratatui::crossterm::{
     event::{self, DisableBracketedPaste, EnableBracketedPaste, Event},
@@ -14,7 +18,11 @@ use ratatui::crossterm::{
 use std::{path::PathBuf, time::Duration};
 
 #[derive(Parser)]
-#[command(name = "bastion", version, about = "TUI control panel for a headless server")]
+#[command(
+    name = "bastion",
+    version,
+    about = "TUI control panel for a headless server"
+)]
 struct Cli {
     /// Where Bastion keeps its config, binaries and logs [env: BASTION_HOME, default ~/.bastion]
     #[arg(long, global = true)]
@@ -36,14 +44,24 @@ enum Cmd {
     /// Download the latest release of a service into the Bastion home
     Install { service: String },
     /// Add a command as a tab in the embedded terminal, e.g. `bastion addon add btop btop`
-    Addon { #[command(subcommand)] action: AddonCmd },
+    Addon {
+        #[command(subcommand)]
+        action: AddonCmd,
+    },
 }
 
 #[derive(Subcommand)]
-enum AddonCmd { Add { name: String, command: String }, List, Remove { name: String } }
+enum AddonCmd {
+    Add { name: String, command: String },
+    List,
+    Remove { name: String },
+}
 
 fn svc(s: &str) -> Result<Service> {
-    Service::ALL.into_iter().find(|x| x.id() == s).ok_or_else(|| anyhow::anyhow!("unknown service '{s}' (rpxy | rpxy-l4)"))
+    Service::ALL
+        .into_iter()
+        .find(|x| x.id() == s)
+        .ok_or_else(|| anyhow::anyhow!("unknown service '{s}' (rpxy | rpxy-l4)"))
 }
 
 fn main() -> Result<()> {
@@ -55,28 +73,98 @@ fn main() -> Result<()> {
         None => run_tui(home, cfg),
         Some(Cmd::Status) => {
             for s in Service::ALL {
-                match s.status(&home) { Status::Running(p) => println!("{:<8} running (pid {p})", s.id()), Status::Stopped => println!("{:<8} stopped{}", s.id(), if s.binary(&home).is_none() { " (not installed)" } else { "" }) }
+                match s.status(&home) {
+                    Status::Running(p) => println!("{:<8} running (pid {p})", s.id()),
+                    Status::Stopped => println!(
+                        "{:<8} stopped{}",
+                        s.id(),
+                        if s.binary(&home).is_none() {
+                            " (not installed)"
+                        } else {
+                            ""
+                        }
+                    ),
+                }
             }
-            for i in &cfg.wireguard.interfaces { println!("{:<8} {} ({} peers)", i.name, if i.is_up() { "up" } else { "down" }, i.peers.len()); }
+            for i in &cfg.wireguard.interfaces {
+                println!(
+                    "{:<8} {} ({} peers)",
+                    i.name,
+                    if i.is_up() { "up" } else { "down" },
+                    i.peers.len()
+                );
+            }
             Ok(())
         }
         Some(Cmd::Apply) => {
-            if !cfg.proxy.apps.is_empty() { println!("rpxy: {}", match Service::Rpxy.start(&home, &cfg) { Ok(p) => format!("running (pid {p})"), Err(e) => format!("{e:#}") }); }
-            if !cfg.l4.routes.is_empty() { println!("rpxy-l4: {}", match Service::RpxyL4.start(&home, &cfg) { Ok(p) => format!("running (pid {p})"), Err(e) => format!("{e:#}") }); }
-            for i in &cfg.wireguard.interfaces {
-                if !i.is_up() { match i.write_conf(&home).and_then(|c| bastion_core::wg::wg_quick("up", &c)) { Ok(_) => println!("{}: up", i.name), Err(e) => println!("{}: {e:#}", i.name) } }
+            if !cfg.proxy.apps.is_empty() {
+                println!(
+                    "rpxy: {}",
+                    match Service::Rpxy.start(&home, &cfg) {
+                        Ok(p) => format!("running (pid {p})"),
+                        Err(e) => format!("{e:#}"),
+                    }
+                );
             }
-            if !cfg.dns.servers.is_empty() { match cfg.dns.apply(None) { Ok(p) => println!("dns: wrote {p}"), Err(e) => println!("dns: {e:#}") } }
+            if !cfg.l4.routes.is_empty() {
+                println!(
+                    "rpxy-l4: {}",
+                    match Service::RpxyL4.start(&home, &cfg) {
+                        Ok(p) => format!("running (pid {p})"),
+                        Err(e) => format!("{e:#}"),
+                    }
+                );
+            }
+            for i in &cfg.wireguard.interfaces {
+                if !i.is_up() {
+                    match i
+                        .write_conf(&home)
+                        .and_then(|c| bastion_core::wg::wg_quick("up", &c))
+                    {
+                        Ok(_) => println!("{}: up", i.name),
+                        Err(e) => println!("{}: {e:#}", i.name),
+                    }
+                }
+            }
+            if !cfg.dns.servers.is_empty() {
+                match cfg.dns.apply(None) {
+                    Ok(p) => println!("dns: wrote {p}"),
+                    Err(e) => println!("dns: {e:#}"),
+                }
+            }
             Ok(())
         }
-        Some(Cmd::Start { service }) => { let s = svc(&service)?; println!("{} running (pid {})", s.id(), s.start(&home, &cfg)?); Ok(()) }
-        Some(Cmd::Stop { service }) => { let s = svc(&service)?; s.stop(&home)?; println!("{} stopped", s.id()); Ok(()) }
-        Some(Cmd::Install { service }) => { println!("{}", svc(&service)?.install(&home)?); Ok(()) }
+        Some(Cmd::Start { service }) => {
+            let s = svc(&service)?;
+            println!("{} running (pid {})", s.id(), s.start(&home, &cfg)?);
+            Ok(())
+        }
+        Some(Cmd::Stop { service }) => {
+            let s = svc(&service)?;
+            s.stop(&home)?;
+            println!("{} stopped", s.id());
+            Ok(())
+        }
+        Some(Cmd::Install { service }) => {
+            println!("{}", svc(&service)?.install(&home)?);
+            Ok(())
+        }
         Some(Cmd::Addon { action }) => {
             match action {
-                AddonCmd::Add { name, command } => { cfg.addons.retain(|a| a.name != name); cfg.addons.push(Addon { name, command }); cfg.save(&home)?; }
-                AddonCmd::Remove { name } => { cfg.addons.retain(|a| a.name != name); cfg.save(&home)?; }
-                AddonCmd::List => for a in &cfg.addons { println!("{:<12} {}", a.name, a.command); },
+                AddonCmd::Add { name, command } => {
+                    cfg.addons.retain(|a| a.name != name);
+                    cfg.addons.push(Addon { name, command });
+                    cfg.save(&home)?;
+                }
+                AddonCmd::Remove { name } => {
+                    cfg.addons.retain(|a| a.name != name);
+                    cfg.save(&home)?;
+                }
+                AddonCmd::List => {
+                    for a in &cfg.addons {
+                        println!("{:<12} {}", a.name, a.command);
+                    }
+                }
             }
             Ok(())
         }
@@ -88,7 +176,11 @@ fn run_tui(home: Home, cfg: Config) -> Result<()> {
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     // restore the terminal even on panic
     let hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |i| { let _ = execute!(std::io::stdout(), DisableBracketedPaste); ratatui::restore(); hook(i); }));
+    std::panic::set_hook(Box::new(move |i| {
+        let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+        ratatui::restore();
+        hook(i);
+    }));
     let mut app = app::App::new(home, cfg);
     let res = (|| -> Result<()> {
         while !app.quit {

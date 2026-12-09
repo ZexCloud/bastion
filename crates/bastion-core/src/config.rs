@@ -1,4 +1,10 @@
-use crate::{dns::DnsConfig, l4::L4Config, paths::{write_private, Home}, proxy::ProxyConfig, wg::WgConfig};
+use crate::{
+    dns::DnsConfig,
+    l4::L4Config,
+    paths::{Home, write_private},
+    proxy::ProxyConfig,
+    wg::WgConfig,
+};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 

@@ -12,3 +12,6 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 toml = "1.2.3"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets", "getrandom"] }
+
+[lints]
+workspace = true

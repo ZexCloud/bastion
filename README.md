@@ -1,0 +1,76 @@
+# Bastion
+
+A TUI control panel for a **headless server**. The server runs without a screen;
+Bastion is the remote control. Close it and everything keeps running.
+
+Pure Rust. Each area ("goal") is its own module that works on its own, so you can
+use Bastion as soon as the first one exists.
+
+## Goals
+
+| # | Goal | State |
+|---|------|-------|
+| F1 | **Networking**: HTTP(S) reverse proxy ([rpxy]), L4 proxy ([rpxy-l4]), WireGuard, resolver choice | working |
+| F2 | **Terminal**: embedded shell + any TUI as an "add-on" tab | working |
+| F3 | Mail, calendar, files via [Stalwart] | planned |
+| F4 | Files / storage | planned |
+| F5 | Git hosting (waits for the Rust git host) | planned |
+| F6 | Containers (pure-Rust OCI runtime) | planned |
+
+[rpxy]: https://github.com/junkurihara/rust-rpxy
+[rpxy-l4]: https://github.com/junkurihara/rust-rpxy-l4
+[Stalwart]: https://github.com/stalwartlabs/stalwart
+
+## How it works
+
+`~/.bastion/bastion.toml` (override with `--home` or `BASTION_HOME`) is the single source of truth.
+Bastion **generates** the real configs from it (`run/rpxy.toml`, `run/rpxy-l4.toml`,
+`wireguard/wg0.conf`, resolver files). rpxy and rpxy-l4 hot-reload their config, so
+saving in the UI applies instantly with no restart. The proxies are never reimplemented:
+Bastion supervises the real binaries (detached, pidfile in `run/`), so they survive the dashboard.
+
+```
+bastion                      # open the dashboard
+bastion status               # headless: what is running
+bastion install rpxy         # download latest static release into ~/.bastion/bin
+bastion install rpxy-l4
+bastion apply                # headless: regenerate + start everything (boot scripts / systemd)
+bastion start|stop rpxy
+bastion addon add btop btop  # new tab in the embedded terminal
+```
+
+### Networking screens
+
+* **Overview** services, interfaces with live throughput graphs, listening ports (amber = exposed to the outside).
+* **HTTP proxy** sites: domain → upstreams, Let's Encrypt (ACME) or your own certs, load balancing, redirects.
+* **L4 proxy** one public port, many services: route ssh / tls (by SNI) / quic / wireguard / socks5 / http by protocol.
+  Unmatched traffic is dropped. Optional PROXY protocol so a proxy behind it still sees real client IPs.
+* **WireGuard** tunnels, automatic keys (pure Rust x25519), per-client addresses, QR codes, live handshake/transfer.
+* **DNS** pick the resolver for this machine (Quad9, Mullvad, Cloudflare, ... or custom), DNS-over-TLS via systemd-resolved.
+
+### Keys
+
+`F1`-`F6` or `Tab` switch goals · `←/→` sections · `↑/↓` select · each screen shows its own keys in its panel title.
+Inside the terminal goal every key goes to the program; `Alt+←/→` switches tabs, `F1`-`F6` leave.
+
+## Honest limits (v0.1)
+
+* Bringing a WireGuard tunnel up uses the kernel through `wg-quick` and needs root. A pure-Rust userspace backend
+  (boringtun) is planned. Applying DNS to the system also needs root.
+* Downloading rpxy / rpxy-l4 shells out to `curl` and `tar`.
+* The DNS *server* (authoritative + recursive, planned on hickory-dns) is not built yet.
+* Listening-port process names are only visible for processes you may inspect (run as root to see all).
+
+## Build
+
+```
+cargo build --release     # target/release/bastion
+cargo test --all
+```
+
+Crates: `bastion-core` (all logic, no UI, unit-tested) and `bastion-tui` (ratatui front end + headless CLI).
+Adding a goal = a new module in core + a screen in the TUI.
+
+## Licence
+
+MIT for now.

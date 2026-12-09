@@ -3,18 +3,37 @@ use crate::form::Field;
 use bastion_core::wg::{self, Interface};
 use ratatui::widgets::{Cell, List, ListItem, Row, Table};
 
-fn cur(app: &App) -> Option<usize> { app.sel_iface.selected().filter(|i| *i < app.cfg.wireguard.interfaces.len()) }
+fn cur(app: &App) -> Option<usize> {
+    app.sel_iface
+        .selected()
+        .filter(|i| *i < app.cfg.wireguard.interfaces.len())
+}
 
 pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let cols = Layout::horizontal([Constraint::Length(26), Constraint::Min(30)]).split(r);
     let ifs = &app.cfg.wireguard.interfaces;
-    let items: Vec<ListItem> = ifs.iter().enumerate().map(|(i, x)| {
-        let up = x.is_up();
-        let on = Some(i) == app.sel_iface.selected();
-        ListItem::new(Line::from(vec![Span::styled(if up { " ● " } else { " ○ " }, Style::default().fg(if up { GOOD } else { DIM })), Span::styled(format!("{:<8}", x.name), bold(TEXT)), Span::styled(format!("{} peers", x.peers.len()), dim())])).style(if on { selected() } else { Style::default() })
-    }).collect();
+    let items: Vec<ListItem> = ifs
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let up = x.is_up();
+            let on = Some(i) == app.sel_iface.selected();
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    if up { " ● " } else { " ○ " },
+                    Style::default().fg(if up { GOOD } else { DIM }),
+                ),
+                Span::styled(format!("{:<8}", x.name), bold(TEXT)),
+                Span::styled(format!("{} peers", x.peers.len()), dim()),
+            ]))
+            .style(if on { selected() } else { Style::default() })
+        })
+        .collect();
     let empty = items.is_empty();
-    f.render_widget(List::new(items).block(panel("Tunnels   n new · [ ] pick", false)), cols[0]);
+    f.render_widget(
+        List::new(items).block(panel("Tunnels   n new · [ ] pick", false)),
+        cols[0],
+    );
 
     let Some(i) = cur(app) else {
         let _ = empty;
@@ -28,65 +47,249 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let right = Layout::vertical([Constraint::Length(7), Constraint::Min(4)]).split(cols[1]);
     let up = ifc.is_up();
     let l = vec![
-        Line::from(vec![Span::raw(" "), if up { pill("● up", GOOD) } else { pill("○ down", BAD) }, Span::styled(format!("   {}  ·  udp/{}", ifc.address, ifc.listen_port), Style::default().fg(TEXT))]),
-        Line::from(vec![Span::styled(" public key ", dim()), Span::styled(ifc.public_key(), Style::default().fg(ACCENT))]),
-        Line::from(vec![Span::styled(" endpoint   ", dim()), Span::raw(if ifc.public_endpoint.is_empty() { "(not set)".to_string() } else { ifc.public_endpoint.clone() })]),
-        Line::from(vec![Span::styled(" clients    ", dim()), Span::raw(format!("{} · DNS {}", if ifc.full_tunnel { "full tunnel (all traffic)" } else { "VPN subnet only" }, ifc.client_dns))]),
-        Line::from(Span::styled(" u up/down (needs root + wireguard-tools) · w write .conf", dim())),
+        Line::from(vec![
+            Span::raw(" "),
+            if up {
+                pill("● up", GOOD)
+            } else {
+                pill("○ down", BAD)
+            },
+            Span::styled(
+                format!("   {}  ·  udp/{}", ifc.address, ifc.listen_port),
+                Style::default().fg(TEXT),
+            ),
+        ]),
+        Line::from(vec![
+            Span::styled(" public key ", dim()),
+            Span::styled(ifc.public_key(), Style::default().fg(ACCENT)),
+        ]),
+        Line::from(vec![
+            Span::styled(" endpoint   ", dim()),
+            Span::raw(if ifc.public_endpoint.is_empty() {
+                "(not set)".to_string()
+            } else {
+                ifc.public_endpoint.clone()
+            }),
+        ]),
+        Line::from(vec![
+            Span::styled(" clients    ", dim()),
+            Span::raw(format!(
+                "{} · DNS {}",
+                if ifc.full_tunnel {
+                    "full tunnel (all traffic)"
+                } else {
+                    "VPN subnet only"
+                },
+                ifc.client_dns
+            )),
+        ]),
+        Line::from(Span::styled(
+            " u up/down (needs root + wireguard-tools) · w write .conf",
+            dim(),
+        )),
     ];
-    f.render_widget(Paragraph::new(l).block(panel(ifc.name.clone(), true)), right[0]);
+    f.render_widget(
+        Paragraph::new(l).block(panel(ifc.name.clone(), true)),
+        right[0],
+    );
 
     let stats = app.wg_stats.get(&ifc.name);
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let head = Row::new(["Peer", "Address", "Last handshake", "↓", "↑"].map(|h| Cell::from(h).style(dim())));
-    let body: Vec<Row> = ifc.peers.iter().map(|p| {
-        let st = stats.and_then(|s| s.iter().find(|x| x.public_key == p.public_key));
-        let (hs, c) = match st { Some(s) if s.last_handshake > 0 => { let age = now.saturating_sub(s.last_handshake); (format!("{} ago", dur(age)), if age < 180 { GOOD } else { WARN }) } Some(_) => ("never".into(), BAD), None => (if up { "n/a".into() } else { "tunnel down".into() }, DIM) };
-        Row::new(vec![
-            Cell::from(p.name.clone()).style(bold(TEXT)), Cell::from(p.allowed_ips.clone()).style(Style::default().fg(ACCENT)), Cell::from(hs).style(Style::default().fg(c)),
-            Cell::from(st.map(|s| bastion_core::netinfo::human_bytes(s.rx)).unwrap_or_default()), Cell::from(st.map(|s| bastion_core::netinfo::human_bytes(s.tx)).unwrap_or_default()),
-        ])
-    }).collect();
-    f.render_stateful_widget(Table::new(body, [Constraint::Length(16), Constraint::Length(18), Constraint::Length(18), Constraint::Length(11), Constraint::Min(8)]).header(head).row_highlight_style(selected())
-        .block(panel("Peers   c add client · Enter show config + QR · d remove · D delete tunnel", true)), right[1], &mut app.sel_peer);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let head = Row::new(
+        ["Peer", "Address", "Last handshake", "↓", "↑"].map(|h| Cell::from(h).style(dim())),
+    );
+    let body: Vec<Row> = ifc
+        .peers
+        .iter()
+        .map(|p| {
+            let st = stats.and_then(|s| s.iter().find(|x| x.public_key == p.public_key));
+            let (hs, c) = match st {
+                Some(s) if s.last_handshake > 0 => {
+                    let age = now.saturating_sub(s.last_handshake);
+                    (
+                        format!("{} ago", dur(age)),
+                        if age < 180 { GOOD } else { WARN },
+                    )
+                }
+                Some(_) => ("never".into(), BAD),
+                None => (
+                    if up {
+                        "n/a".into()
+                    } else {
+                        "tunnel down".into()
+                    },
+                    DIM,
+                ),
+            };
+            Row::new(vec![
+                Cell::from(p.name.clone()).style(bold(TEXT)),
+                Cell::from(p.allowed_ips.clone()).style(Style::default().fg(ACCENT)),
+                Cell::from(hs).style(Style::default().fg(c)),
+                Cell::from(
+                    st.map(|s| bastion_core::netinfo::human_bytes(s.rx))
+                        .unwrap_or_default(),
+                ),
+                Cell::from(
+                    st.map(|s| bastion_core::netinfo::human_bytes(s.tx))
+                        .unwrap_or_default(),
+                ),
+            ])
+        })
+        .collect();
+    f.render_stateful_widget(
+        Table::new(
+            body,
+            [
+                Constraint::Length(16),
+                Constraint::Length(18),
+                Constraint::Length(18),
+                Constraint::Length(11),
+                Constraint::Min(8),
+            ],
+        )
+        .header(head)
+        .row_highlight_style(selected())
+        .block(panel(
+            "Peers   c add client · Enter show config + QR · d remove · D delete tunnel",
+            true,
+        )),
+        right[1],
+        &mut app.sel_peer,
+    );
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
     let nif = app.cfg.wireguard.interfaces.len();
     match k.code {
-        KeyCode::Char(']') => { if nif > 0 { app.sel_iface.select(Some((cur(app).unwrap_or(0) + 1) % nif)); app.sel_peer.select(Some(0)); } return; }
-        KeyCode::Char('[') => { if nif > 0 { app.sel_iface.select(Some((cur(app).unwrap_or(0) + nif - 1) % nif)); app.sel_peer.select(Some(0)); } return; }
+        KeyCode::Char(']') => {
+            if nif > 0 {
+                app.sel_iface
+                    .select(Some((cur(app).unwrap_or(0) + 1) % nif));
+                app.sel_peer.select(Some(0));
+            }
+            return;
+        }
+        KeyCode::Char('[') => {
+            if nif > 0 {
+                app.sel_iface
+                    .select(Some((cur(app).unwrap_or(0) + nif - 1) % nif));
+                app.sel_peer.select(Some(0));
+            }
+            return;
+        }
         KeyCode::Char('n') => {
-            let taken: Vec<_> = app.cfg.wireguard.interfaces.iter().map(|i| i.name.clone()).collect();
-            let name = (0..).map(|n| format!("wg{n}")).find(|n| !taken.contains(n)).unwrap();
+            let taken: Vec<_> = app
+                .cfg
+                .wireguard
+                .interfaces
+                .iter()
+                .map(|i| i.name.clone())
+                .collect();
+            let name = (0..)
+                .map(|n| format!("wg{n}"))
+                .find(|n| !taken.contains(n))
+                .unwrap();
             let n = taken.len() as u8;
-            app.modal = Modal::Form(FormId::WgIface, Form::new("New WireGuard tunnel", vec![
-                Field::text("Name", name, "interface name, e.g. wg0"),
-                Field::text("Address", format!("10.{}.0.1/24", 8 + n), "this server's address inside the VPN"),
-                Field::text("Port", (51820 + n as u16).to_string(), "UDP port to listen on (forward it on your router)"),
-                Field::text("Endpoint", "", "public host:port clients dial, e.g. vpn.example.org:51820"),
-                Field::text("Client DNS", "1.1.1.1", "DNS handed to clients (a resolver, or this server's VPN address)"),
-                Field::toggle("Full tunnel", true, "send ALL client traffic through the VPN"),
-            ]));
+            app.modal = Modal::Form(
+                FormId::WgIface,
+                Form::new(
+                    "New WireGuard tunnel",
+                    vec![
+                        Field::text("Name", name, "interface name, e.g. wg0"),
+                        Field::text(
+                            "Address",
+                            format!("10.{}.0.1/24", 8 + n),
+                            "this server's address inside the VPN",
+                        ),
+                        Field::text(
+                            "Port",
+                            (51820 + n as u16).to_string(),
+                            "UDP port to listen on (forward it on your router)",
+                        ),
+                        Field::text(
+                            "Endpoint",
+                            "",
+                            "public host:port clients dial, e.g. vpn.example.org:51820",
+                        ),
+                        Field::text(
+                            "Client DNS",
+                            "1.1.1.1",
+                            "DNS handed to clients (a resolver, or this server's VPN address)",
+                        ),
+                        Field::toggle(
+                            "Full tunnel",
+                            true,
+                            "send ALL client traffic through the VPN",
+                        ),
+                    ],
+                ),
+            );
             return;
         }
         _ => {}
     }
     let Some(i) = cur(app) else { return };
     let np = app.cfg.wireguard.interfaces[i].peers.len();
-    if nav(&mut app.sel_peer, np, k) { return; }
+    if nav(&mut app.sel_peer, np, k) {
+        return;
+    }
     let peer = app.sel_peer.selected().filter(|p| *p < np);
     match k.code {
-        KeyCode::Char('c') => app.modal = Modal::Form(FormId::WgClient(i), Form::new("Add client", vec![Field::text("Name", "", "who or what is this, e.g. alice-phone")])),
-        KeyCode::Enter => if let Some(p) = peer { show_client(app, i, p) },
-        KeyCode::Char('d') => if let Some(p) = peer { app.modal = Modal::Confirm(format!("Remove peer '{}'?", app.cfg.wireguard.interfaces[i].peers[p].name), Action::DeletePeer(i, p)); },
-        KeyCode::Char('D') => app.modal = Modal::Confirm(format!("Delete tunnel '{}' and all its peers?", app.cfg.wireguard.interfaces[i].name), Action::DeleteIface(i)),
+        KeyCode::Char('c') => {
+            app.modal = Modal::Form(
+                FormId::WgClient(i),
+                Form::new(
+                    "Add client",
+                    vec![Field::text(
+                        "Name",
+                        "",
+                        "who or what is this, e.g. alice-phone",
+                    )],
+                ),
+            )
+        }
+        KeyCode::Enter => {
+            if let Some(p) = peer {
+                show_client(app, i, p)
+            }
+        }
+        KeyCode::Char('d') => {
+            if let Some(p) = peer {
+                app.modal = Modal::Confirm(
+                    format!(
+                        "Remove peer '{}'?",
+                        app.cfg.wireguard.interfaces[i].peers[p].name
+                    ),
+                    Action::DeletePeer(i, p),
+                );
+            }
+        }
+        KeyCode::Char('D') => {
+            app.modal = Modal::Confirm(
+                format!(
+                    "Delete tunnel '{}' and all its peers?",
+                    app.cfg.wireguard.interfaces[i].name
+                ),
+                Action::DeleteIface(i),
+            )
+        }
         KeyCode::Char('w') => rewrite(app, i),
         KeyCode::Char('u') => {
             let ifc = app.cfg.wireguard.interfaces[i].clone();
-            let conf = match ifc.write_conf(&app.home) { Ok(c) => c, Err(e) => { app.say(format!("{e:#}"), false); return; } };
+            let conf = match ifc.write_conf(&app.home) {
+                Ok(c) => c,
+                Err(e) => {
+                    app.say(format!("{e:#}"), false);
+                    return;
+                }
+            };
             let action = if ifc.is_up() { "down" } else { "up" };
-            app.spawn(&format!("wg-quick {action} {}", ifc.name), move || wg::wg_quick(action, &conf).map(|_| format!("{} is {action}", ifc.name)));
+            app.spawn(&format!("wg-quick {action} {}", ifc.name), move || {
+                wg::wg_quick(action, &conf).map(|_| format!("{} is {action}", ifc.name))
+            });
         }
         _ => {}
     }
@@ -96,13 +299,26 @@ fn show_client(app: &mut App, i: usize, p: usize) {
     let ifc = &app.cfg.wireguard.interfaces[i];
     match ifc.client_config(p) {
         Ok(conf) => {
-            let mut lines = vec![format!("  {} · scan with the WireGuard app, or copy the config below", ifc.peers[p].name), String::new()];
-            match wg::qr_text(&conf) { Ok(q) => lines.extend(q.into_iter().map(|l| format!("  {l}"))), Err(e) => lines.push(format!("  (QR failed: {e})")) }
+            let mut lines = vec![
+                format!(
+                    "  {} · scan with the WireGuard app, or copy the config below",
+                    ifc.peers[p].name
+                ),
+                String::new(),
+            ];
+            match wg::qr_text(&conf) {
+                Ok(q) => lines.extend(q.into_iter().map(|l| format!("  {l}"))),
+                Err(e) => lines.push(format!("  (QR failed: {e})")),
+            }
             lines.push(String::new());
             lines.extend(conf.lines().map(|l| format!("  {l}")));
             lines.push(String::new());
             lines.push("  Esc to close · ↑/↓ scroll".into());
-            app.modal = Modal::Text { title: format!("Client: {}", ifc.peers[p].name), lines, scroll: 0 };
+            app.modal = Modal::Text {
+                title: format!("Client: {}", ifc.peers[p].name),
+                lines,
+                scroll: 0,
+            };
         }
         Err(e) => app.say(format!("{e:#}"), false),
     }
@@ -110,15 +326,29 @@ fn show_client(app: &mut App, i: usize, p: usize) {
 
 pub fn submit_iface(app: &mut App, f: &mut Form) -> Result<()> {
     let name = f.get(0).to_string();
-    need(!name.is_empty() && name.len() <= 15 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "name: letters/digits, max 15 chars")?;
-    need(!app.cfg.wireguard.interfaces.iter().any(|i| i.name == name), "that name already exists")?;
-    let port: u16 = f.get(2).parse().map_err(|_| anyhow::anyhow!("port must be a number"))?;
+    need(
+        !name.is_empty()
+            && name.len() <= 15
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+        "name: letters/digits, max 15 chars",
+    )?;
+    need(
+        !app.cfg.wireguard.interfaces.iter().any(|i| i.name == name),
+        "that name already exists",
+    )?;
+    let port: u16 = f
+        .get(2)
+        .parse()
+        .map_err(|_| anyhow::anyhow!("port must be a number"))?;
     let mut ifc = Interface::new(&name, f.get(1), port, f.get(3));
     ifc.next_free_ip()?; // validates the address/prefix
     ifc.client_dns = f.get(4).into();
     ifc.full_tunnel = f.yes(5);
     app.cfg.wireguard.interfaces.push(ifc);
-    app.sel_iface.select(Some(app.cfg.wireguard.interfaces.len() - 1));
+    app.sel_iface
+        .select(Some(app.cfg.wireguard.interfaces.len() - 1));
     app.sel_peer.select(Some(0));
     rewrite(app, app.cfg.wireguard.interfaces.len() - 1);
     Ok(())
@@ -138,12 +368,25 @@ pub fn submit_client(app: &mut App, i: usize, f: &mut Form) -> Result<()> {
 /// Persist, regenerate the server .conf, and hot-apply it if the tunnel is up.
 pub fn rewrite(app: &mut App, i: usize) {
     app.save();
-    let Some(ifc) = app.cfg.wireguard.interfaces.get(i) else { return };
+    let Some(ifc) = app.cfg.wireguard.interfaces.get(i) else {
+        return;
+    };
     match ifc.write_conf(&app.home) {
         Ok(conf) => {
             if ifc.is_up() {
-                match wg::reload(&ifc.name, &conf) { Ok(()) => app.say("saved · applied to the running tunnel", true), Err(e) => app.say(format!("saved, but live reload failed: {e:#}"), false) }
-            } else { app.say(format!("saved · {} written · press u to bring it up", conf.display()), true) }
+                match wg::reload(&ifc.name, &conf) {
+                    Ok(()) => app.say("saved · applied to the running tunnel", true),
+                    Err(e) => app.say(format!("saved, but live reload failed: {e:#}"), false),
+                }
+            } else {
+                app.say(
+                    format!(
+                        "saved · {} written · press u to bring it up",
+                        conf.display()
+                    ),
+                    true,
+                )
+            }
         }
         Err(e) => app.say(format!("{e:#}"), false),
     }
