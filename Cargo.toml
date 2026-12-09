@@ -1,0 +1,13 @@
+[workspace]
+members = ["crates/bastion-core", "crates/bastion-tui"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/ZexCloud/bastion"
+
+[profile.release]
+lto = "thin"
+strip = true

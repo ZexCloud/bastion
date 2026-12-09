@@ -1,0 +1,17 @@
+//! bastion-core: everything the Bastion dashboard knows how to do, with no UI.
+//!
+//! Each "goal" (networking, mail, files, git, containers...) lives in its own
+//! module so it can be used, tested and shipped independently of the others.
+//! The TUI is only a client of this crate, and so is the headless CLI.
+
+pub mod config;
+pub mod dns;
+pub mod l4;
+pub mod netinfo;
+pub mod paths;
+pub mod proxy;
+pub mod service;
+pub mod wg;
+
+pub use config::Config;
+pub use paths::Home;
