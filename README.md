@@ -30,7 +30,7 @@ saving in the UI applies instantly with no restart. The proxies are never reimpl
 Bastion supervises the real binaries (detached, pidfile in `run/`), so they survive the dashboard.
 
 ```
-bastion                      # open the dashboard
+bastion   (short form: bst)  # open the dashboard
 bastion status               # headless: what is running
 bastion install rpxy         # download latest static release into ~/.bastion/bin
 bastion install rpxy-l4
@@ -60,6 +60,10 @@ Inside the terminal goal every key goes to the program; `Alt+←/→` switches t
 * Downloading rpxy / rpxy-l4 shells out to `curl` and `tar`.
 * The DNS *server* (authoritative + recursive, planned on hickory-dns) is not built yet.
 * Listening-port process names are only visible for processes you may inspect (run as root to see all).
+
+## Releases
+
+Pre-releases with static Linux builds (x86_64 and aarch64) are on the GitHub releases page. Each tarball holds `bastion` and `bst`. `scripts/release.sh vX.Y.Z` builds and publishes one.
 
 ## Build
 
