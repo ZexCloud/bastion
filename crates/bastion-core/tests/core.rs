@@ -143,7 +143,7 @@ fn nameserver_zone_renders() {
         ttl: 0,
     });
     z.bump_serial();
-    assert!(z.serial >= 2026_01_01_00, "serial {}", z.serial);
+    assert!(z.serial >= 2026010100, "serial {}", z.serial);
     let s = z.render();
     assert!(
         s.contains("@ IN SOA ns1.example.org. hostmaster.example.org."),

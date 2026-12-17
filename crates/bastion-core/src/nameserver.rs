@@ -190,7 +190,7 @@ impl Rec {
                 "{} {} {}",
                 p[0],
                 p[1],
-                q(&p[2..].join(" ").trim_matches('"'))
+                q(p[2..].join(" ").trim_matches('"'))
             ),
             // TXT strings are limited to 255 bytes each: split longer text into chunks.
             RType::Txt => {
