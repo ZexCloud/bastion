@@ -70,14 +70,16 @@ pub enum NetTab {
     L4,
     Wireguard,
     Dns,
+    Nameserver,
 }
 impl NetTab {
-    pub const ALL: [NetTab; 5] = [
+    pub const ALL: [NetTab; 6] = [
         Self::Overview,
         Self::Proxy,
         Self::L4,
         Self::Wireguard,
         Self::Dns,
+        Self::Nameserver,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -85,7 +87,8 @@ impl NetTab {
             Self::Proxy => "HTTP proxy",
             Self::L4 => "L4 proxy",
             Self::Wireguard => "WireGuard",
-            Self::Dns => "DNS",
+            Self::Dns => "DNS resolver",
+            Self::Nameserver => "DNS server",
         }
     }
 }
@@ -100,6 +103,9 @@ pub enum FormId {
     WgIface,
     WgClient(usize),
     DnsCustom,
+    NsZone,
+    NsRecord(usize, Option<usize>),
+    NsSettings,
 }
 
 #[derive(Clone)]
@@ -108,6 +114,8 @@ pub enum Action {
     DeleteRoute(usize),
     DeleteIface(usize),
     DeletePeer(usize, usize),
+    DeleteZone(usize),
+    DeleteRecord(usize, usize),
 }
 
 pub enum Modal {
@@ -143,6 +151,8 @@ pub struct App {
     pub sel_iface: TableState,
     pub sel_peer: TableState,
     pub sel_preset: TableState,
+    pub sel_zone: TableState,
+    pub sel_rec: TableState,
     // live data
     pub ifaces: Vec<netinfo::Iface>,
     pub rates: HashMap<String, (u64, u64)>,
@@ -184,6 +194,8 @@ impl App {
             sel_iface: sel(),
             sel_peer: sel(),
             sel_preset: sel(),
+            sel_zone: sel(),
+            sel_rec: sel(),
             ifaces: vec![],
             rates: HashMap::new(),
             hist: HashMap::new(),

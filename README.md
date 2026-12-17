@@ -10,7 +10,7 @@ use Bastion as soon as the first one exists.
 
 | # | Goal | State |
 |---|------|-------|
-| F1 | **Networking**: HTTP(S) reverse proxy ([rpxy]), L4 proxy ([rpxy-l4]), WireGuard, resolver choice | working |
+| F1 | **Networking**: HTTP(S) reverse proxy ([rpxy]), L4 proxy ([rpxy-l4]), WireGuard, resolver choice, DNS server | working |
 | F2 | **Terminal**: embedded shell + any TUI as an "add-on" tab | working |
 | F3 | Mail, calendar, files via [Stalwart] | planned |
 | F4 | Files / storage | planned |
@@ -46,7 +46,8 @@ bastion addon add btop btop  # new tab in the embedded terminal
 * **L4 proxy** one public port, many services: route ssh / tls (by SNI) / quic / wireguard / socks5 / http by protocol.
   Unmatched traffic is dropped. Optional PROXY protocol so a proxy behind it still sees real client IPs.
 * **WireGuard** tunnels, automatic keys (pure Rust x25519), per-client addresses, QR codes, live handshake/transfer.
-* **DNS** pick the resolver for this machine (Quad9, Mullvad, Cloudflare, ... or custom), DNS-over-TLS via systemd-resolved.
+* **DNS resolver** pick the resolver for this machine (Quad9, Mullvad, Cloudflare, ... or custom), DNS-over-TLS via systemd-resolved.
+* **DNS server** authoritative name server on [hickory-dns](https://github.com/hickory-dns/hickory-dns): zones, A/AAAA/CNAME/MX/TXT/NS/SRV/CAA records, serial bumped automatically, server restarted on every change (hickory has no hot reload).
 
 ### Keys
 
@@ -58,7 +59,8 @@ Inside the terminal goal every key goes to the program; `Alt+←/→` switches t
 * Bringing a WireGuard tunnel up uses the kernel through `wg-quick` and needs root. A pure-Rust userspace backend
   (boringtun) is planned. Applying DNS to the system also needs root.
 * Downloading rpxy / rpxy-l4 shells out to `curl` and `tar`.
-* The DNS *server* (authoritative + recursive, planned on hickory-dns) is not built yet.
+* The DNS server is authoritative only for now (no forwarding/recursion, DNSSEC, DoT/DoH yet). `bastion install hickory-dns` compiles it with `cargo` because hickory publishes no binaries; needs a Rust toolchain on the server, or point it at an existing `hickory-dns` on PATH.
+* Port 53 needs root or `CAP_NET_BIND_SERVICE`.
 * Listening-port process names are only visible for processes you may inspect (run as root to see all).
 
 ## Releases

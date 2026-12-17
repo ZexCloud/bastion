@@ -10,6 +10,7 @@ use std::path::PathBuf;
 pub enum Service {
     Rpxy,
     RpxyL4,
+    Hickory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,24 +20,31 @@ pub enum Status {
 }
 
 impl Service {
-    pub const ALL: [Service; 2] = [Service::Rpxy, Service::RpxyL4];
+    pub const ALL: [Service; 3] = [Service::Rpxy, Service::RpxyL4, Service::Hickory];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Rpxy => "rpxy",
             Self::RpxyL4 => "rpxy-l4",
+            Self::Hickory => "hickory-dns",
         }
     }
     pub fn title(self) -> &'static str {
         match self {
             Self::Rpxy => "HTTP(S) proxy",
             Self::RpxyL4 => "L4 proxy",
+            Self::Hickory => "DNS server",
         }
+    }
+    /// rpxy and rpxy-l4 watch their config file; hickory must be restarted.
+    pub fn hot_reloads(self) -> bool {
+        self != Self::Hickory
     }
     fn release_base(self) -> &'static str {
         match self {
             Self::Rpxy => "https://github.com/junkurihara/rust-rpxy/releases/latest/download",
             Self::RpxyL4 => "https://github.com/junkurihara/rust-rpxy-l4/releases/latest/download",
+            Self::Hickory => "",
         }
     }
 
@@ -109,9 +117,27 @@ impl Service {
         let (errs, body) = match self {
             Self::Rpxy => (cfg.proxy.validate(), cfg.proxy.render(h)),
             Self::RpxyL4 => (cfg.l4.validate(), cfg.l4.render()),
+            Self::Hickory => (
+                cfg.nameserver.validate(),
+                cfg.nameserver.render(&h.zone_dir()),
+            ),
         };
         if !errs.is_empty() {
             bail!("{}", errs.join("; "));
+        }
+        if self == Self::Hickory {
+            let keep: Vec<String> = cfg.nameserver.zones.iter().map(|z| z.file_name()).collect();
+            if let Ok(rd) = std::fs::read_dir(h.zone_dir()) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if n.ends_with(".zone") && !keep.contains(&n) {
+                        let _ = std::fs::remove_file(e.path());
+                    }
+                }
+            }
+            for z in &cfg.nameserver.zones {
+                std::fs::write(h.zone_dir().join(z.file_name()), z.render())?;
+            }
         }
         let p = self.config_path(h);
         std::fs::write(&p, body).with_context(|| format!("writing {}", p.display()))?;
@@ -159,6 +185,16 @@ impl Service {
         Ok(pid)
     }
 
+    /// Apply a changed config: nothing to do for hot-reloading daemons, a restart for the rest.
+    pub fn reload(self, h: &Home, cfg: &Config) -> Result<()> {
+        self.write_config(h, cfg)?;
+        if !self.hot_reloads() && matches!(self.status(h), Status::Running(_)) {
+            self.stop(h)?;
+            self.start(h, cfg)?;
+        }
+        Ok(())
+    }
+
     pub fn stop(self, h: &Home) -> Result<()> {
         use nix::{
             sys::signal::{Signal, kill},
@@ -198,6 +234,25 @@ impl Service {
     /// Download the latest static (musl) release from GitHub into `bin/`.
     pub fn install(self, h: &Home) -> Result<String> {
         h.ensure()?;
+        if self == Self::Hickory {
+            // no prebuilt binaries are published: build the pure-Rust crate from crates.io
+            let st = std::process::Command::new("cargo")
+                .args(["install", "hickory-dns", "--locked", "--root"])
+                .arg(&h.root)
+                .status()
+                .context("cargo is required to build hickory-dns")?;
+            if !st.success() {
+                bail!("cargo install hickory-dns failed");
+            }
+            let _ = std::fs::rename(
+                h.root.join("bin/hickory-dns"),
+                h.bin_dir().join("hickory-dns"),
+            );
+            return Ok(format!(
+                "installed {}",
+                h.bin_dir().join("hickory-dns").display()
+            ));
+        }
         let arch = match std::env::consts::ARCH {
             "x86_64" => "x86_64",
             "aarch64" => "aarch64",

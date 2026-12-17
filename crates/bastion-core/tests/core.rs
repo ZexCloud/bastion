@@ -113,3 +113,66 @@ fn config_roundtrip() {
     );
     let _ = std::fs::remove_dir_all(&h.root);
 }
+
+#[test]
+fn nameserver_zone_renders() {
+    use bastion_core::nameserver::*;
+    let mut z = Zone::new("Example.org.", "", "");
+    z.records.push(Rec {
+        name: "@".into(),
+        rtype: RType::A,
+        value: "203.0.113.7".into(),
+        ttl: 0,
+    });
+    z.records.push(Rec {
+        name: "www".into(),
+        rtype: RType::Cname,
+        value: "@".into(),
+        ttl: 300,
+    });
+    z.records.push(Rec {
+        name: "@".into(),
+        rtype: RType::Mx,
+        value: "10 mail".into(),
+        ttl: 0,
+    });
+    z.records.push(Rec {
+        name: "@".into(),
+        rtype: RType::Txt,
+        value: "v=spf1 mx -all".into(),
+        ttl: 0,
+    });
+    z.bump_serial();
+    assert!(z.serial >= 2026_01_01_00, "serial {}", z.serial);
+    let s = z.render();
+    assert!(
+        s.contains("@ IN SOA ns1.example.org. hostmaster.example.org."),
+        "{s}"
+    );
+    assert!(s.contains("www 300 IN CNAME example.org."), "{s}");
+    assert!(s.contains("@ 3600 IN MX 10 mail.example.org."), "{s}");
+    assert!(s.contains("\"v=spf1 mx -all\""), "{s}");
+    let before = z.serial;
+    z.bump_serial();
+    assert_eq!(z.serial, before + 1);
+    assert!(
+        Rec {
+            name: "@".into(),
+            rtype: RType::Cname,
+            value: "x".into(),
+            ttl: 0
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        Rec {
+            name: "a".into(),
+            rtype: RType::A,
+            value: "nope".into(),
+            ttl: 0
+        }
+        .validate()
+        .is_err()
+    );
+}

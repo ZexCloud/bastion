@@ -1,5 +1,6 @@
 mod dns;
 mod l4;
+mod ns;
 mod overview;
 mod proxy;
 mod wg;
@@ -37,21 +38,23 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         NetTab::L4 => l4::draw(app, f, rows[1]),
         NetTab::Wireguard => wg::draw(app, f, rows[1]),
         NetTab::Dns => dns::draw(app, f, rows[1]),
+        NetTab::Nameserver => ns::draw(app, f, rows[1]),
     }
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
     let idx = NetTab::ALL.iter().position(|t| *t == app.tab).unwrap() as i32;
+    let n = NetTab::ALL.len() as i32;
     match k.code {
         KeyCode::Right | KeyCode::Char('l') => {
-            app.tab = NetTab::ALL[((idx + 1) % 5) as usize];
+            app.tab = NetTab::ALL[((idx + 1) % n) as usize];
             return;
         }
         KeyCode::Left | KeyCode::Char('h') => {
-            app.tab = NetTab::ALL[((idx + 4) % 5) as usize];
+            app.tab = NetTab::ALL[((idx + n - 1) % n) as usize];
             return;
         }
-        KeyCode::Char(c @ '1'..='5') => {
+        KeyCode::Char(c @ '1'..='6') => {
             app.tab = NetTab::ALL[c as usize - '1' as usize];
             return;
         }
@@ -63,6 +66,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         NetTab::L4 => l4::key(app, k),
         NetTab::Wireguard => wg::key(app, k),
         NetTab::Dns => dns::key(app, k),
+        NetTab::Nameserver => ns::key(app, k),
     }
 }
 
@@ -75,6 +79,9 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::WgIface => wg::submit_iface(app, form),
         FormId::WgClient(i) => wg::submit_client(app, *i, form),
         FormId::DnsCustom => dns::submit_custom(app, form),
+        FormId::NsZone => ns::submit_zone(app, form),
+        FormId::NsRecord(z, r) => ns::submit_record(app, *z, *r, form),
+        FormId::NsSettings => ns::submit_settings(app, form),
     }
 }
 
@@ -99,6 +106,21 @@ pub fn run_action(app: &mut App, a: Action) {
                 app.say("interface removed from Bastion (a running tunnel stays up until you bring it down)", true);
             }
         }
+        Action::DeleteZone(i) => {
+            if i < app.cfg.nameserver.zones.len() {
+                app.cfg.nameserver.zones.remove(i);
+                ns::applied(app);
+            }
+        }
+        Action::DeleteRecord(z, r) => {
+            if let Some(zone) = app.cfg.nameserver.zones.get_mut(z) {
+                if r < zone.records.len() {
+                    zone.records.remove(r);
+                    zone.bump_serial();
+                }
+            }
+            ns::applied(app);
+        }
         Action::DeletePeer(i, p) => {
             if let Some(ifc) = app.cfg.wireguard.interfaces.get_mut(i) {
                 if p < ifc.peers.len() {
@@ -120,6 +142,16 @@ fn clamp(app: &mut App) {
         });
     }
     fix(&mut app.sel_app, app.cfg.proxy.apps.len());
+    fix(&mut app.sel_zone, app.cfg.nameserver.zones.len());
+    let z = app.sel_zone.selected().unwrap_or(0);
+    fix(
+        &mut app.sel_rec,
+        app.cfg
+            .nameserver
+            .zones
+            .get(z)
+            .map_or(0, |z| z.records.len()),
+    );
     fix(&mut app.sel_route, app.cfg.l4.routes.len());
     fix(&mut app.sel_iface, app.cfg.wireguard.interfaces.len());
     fix(

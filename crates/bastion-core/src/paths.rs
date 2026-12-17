@@ -18,6 +18,8 @@ impl Home {
                     .unwrap_or_else(|| PathBuf::from("."));
                 base.join(".bastion")
             });
+        // absolute, because daemons we start may run from another directory
+        let root = std::path::absolute(&root).unwrap_or(root);
         Home { root }
     }
 
@@ -36,6 +38,9 @@ impl Home {
     pub fn acme_dir(&self) -> PathBuf {
         self.root.join("acme")
     }
+    pub fn zone_dir(&self) -> PathBuf {
+        self.root.join("zones")
+    }
     pub fn wg_dir(&self) -> PathBuf {
         self.root.join("wireguard")
     }
@@ -48,6 +53,7 @@ impl Home {
             &self.log_dir(),
             &self.acme_dir(),
             &self.wg_dir(),
+            &self.zone_dir(),
         ] {
             std::fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
         }

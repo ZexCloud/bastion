@@ -14,7 +14,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     .split(r);
 
     // --- service cards
-    let cards = Layout::horizontal([Constraint::Ratio(1, 4); 4]).split(rows[0]);
+    let cards = Layout::horizontal([Constraint::Ratio(1, 5); 5]).split(rows[0]);
     for (i, svc) in Service::ALL.iter().enumerate() {
         let st = svc.status(&app.home);
         let (p, d) = match st {
@@ -31,10 +31,10 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 },
             ),
         };
-        let n = if *svc == Service::Rpxy {
-            format!("{} sites", app.cfg.proxy.apps.len())
-        } else {
-            format!("{} routes", app.cfg.l4.routes.len())
+        let n = match svc {
+            Service::Rpxy => format!("{} sites", app.cfg.proxy.apps.len()),
+            Service::RpxyL4 => format!("{} routes", app.cfg.l4.routes.len()),
+            Service::Hickory => format!("{} zones", app.cfg.nameserver.zones.len()),
         };
         f.render_widget(
             Paragraph::new(vec![
@@ -66,7 +66,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             )),
         ])
         .block(panel("WireGuard", false)),
-        cards[2],
+        cards[3],
     );
     let cur = dns::current_servers();
     f.render_widget(
@@ -81,7 +81,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             )),
         ])
         .block(panel("DNS resolver", false)),
-        cards[3],
+        cards[4],
     );
 
     // --- traffic + interfaces

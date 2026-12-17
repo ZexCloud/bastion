@@ -7,6 +7,7 @@
 pub mod config;
 pub mod dns;
 pub mod l4;
+pub mod nameserver;
 pub mod netinfo;
 pub mod paths;
 pub mod proxy;

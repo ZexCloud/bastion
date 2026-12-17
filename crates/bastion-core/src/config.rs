@@ -1,3 +1,4 @@
+use crate::nameserver::NsConfig;
 use crate::{
     dns::DnsConfig,
     l4::L4Config,
@@ -27,6 +28,8 @@ pub struct Config {
     pub wireguard: WgConfig,
     #[serde(default)]
     pub dns: DnsConfig,
+    #[serde(default)]
+    pub nameserver: NsConfig,
     #[serde(default, rename = "addon")]
     pub addons: Vec<Addon>,
 }
