@@ -197,6 +197,7 @@ fn release_picker_prefers_static_builds_and_skips_prereleases_unless_allowed() {
         {"tag_name":"v0.3.0-pre","prerelease":true,"draft":false,"assets":[
             {"name":"girust-aarch64-unknown-linux-musl.tar.gz","browser_download_url":"https://x/pre-arm"},
             {"name":"girust-x86_64-unknown-linux-musl.tar.gz","browser_download_url":"https://x/pre-x86"},
+            {"name":"girust-x86_64-unknown-linux-musl.tar.gz.sha256","browser_download_url":"https://x/pre-x86.sha256"},
             {"name":"SHA256SUMS","browser_download_url":"https://x/sums"}]},
         {"tag_name":"v0.2.0","prerelease":false,"draft":false,"assets":[
             {"name":"girust-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://x/gnu"},
@@ -207,7 +208,9 @@ fn release_picker_prefers_static_builds_and_skips_prereleases_unless_allowed() {
         (a.tag.as_str(), a.url.as_str()),
         ("v0.3.0-pre", "https://x/pre-x86")
     );
+    assert_eq!(a.sha_url.as_deref(), Some("https://x/pre-x86.sha256"));
     let a = pick_asset(&rel, "aarch64", "girust", true).unwrap();
+    assert_eq!(a.sha_url, None);
     assert_eq!(a.url, "https://x/pre-arm");
     // stable only: falls back to the older release, and prefers musl over gnu
     let a = pick_asset(&rel, "x86_64", "girust", false).unwrap();

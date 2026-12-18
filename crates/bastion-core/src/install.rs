@@ -47,6 +47,8 @@ pub struct Asset {
     pub tag: String,
     pub name: String,
     pub url: String,
+    /// Checksum file published next to the archive (`<name>.sha256`), when there is one.
+    pub sha_url: Option<String>,
 }
 
 fn arch_names(arch: &str) -> &'static [&'static str] {
@@ -98,7 +100,14 @@ pub fn pick_asset(releases: &Value, arch: &str, id: &str, prerelease_ok: bool) -
             })
             .max_by_key(|x| x.0);
         if let Some((_, name, url)) = best {
+            let sha_name = format!("{name}.sha256");
+            let sha_url = r["assets"].as_array().into_iter().flatten().find_map(|a| {
+                (a["name"].as_str() == Some(&sha_name))
+                    .then(|| a["browser_download_url"].as_str().map(String::from))
+                    .flatten()
+            });
             return Some(Asset {
+                sha_url,
                 tag: r["tag_name"].as_str().unwrap_or("?").to_string(),
                 name,
                 url,
@@ -185,6 +194,24 @@ fn install_release(svc: Service, h: &Home) -> Result<String> {
             .arg(&asset.url),
         "downloading the release",
     )?;
+    let verified = match &asset.sha_url {
+        Some(u) => {
+            let text = run(
+                Command::new("curl").args(["-fsSL", u]),
+                "downloading the checksum",
+            )?;
+            let want = text.split_whitespace().next().unwrap_or("").to_lowercase();
+            let got = sha256_hex(&archive)?;
+            if want != got {
+                bail!(
+                    "checksum mismatch for {}: expected {want}, got {got}; not installing",
+                    asset.name
+                );
+            }
+            " · checksum ok"
+        }
+        None => " · no checksum published",
+    };
     let unpack = work.join("out");
     std::fs::create_dir_all(&unpack)?;
     run(
@@ -200,7 +227,7 @@ fn install_release(svc: Service, h: &Home) -> Result<String> {
     };
     place(&bin, h, svc)?;
     let _ = std::fs::remove_dir_all(&work);
-    finish(svc, h, &format!("release {}", asset.tag))
+    finish(svc, h, &format!("release {}{verified}", asset.tag))
 }
 
 fn install_git(svc: Service, h: &Home) -> Result<String> {
@@ -297,6 +324,14 @@ fn build_girust(h: &Home, url: &str) -> Result<String> {
 /// rpxy's archive holds `rpxy-x86_64-unknown-linux-musl`, others hold plain `girust`.
 pub fn is_program(file: &str, id: &str) -> bool {
     file == id || (file.starts_with(&format!("{id}-")) && !file.contains('.'))
+}
+
+fn sha256_hex(p: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let mut f = std::fs::File::open(p)?;
+    let mut h = Sha256::new();
+    std::io::copy(&mut f, &mut h)?;
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
