@@ -11,6 +11,8 @@ use ratatui::{
 #[derive(Clone)]
 pub enum Kind {
     Text,
+    /// Typed like text, shown as dots.
+    Secret,
     Choice(Vec<String>),
     Toggle,
 }
@@ -30,6 +32,14 @@ impl Field {
             value: value.into(),
             hint: hint.into(),
             kind: Kind::Text,
+        }
+    }
+    pub fn secret(label: &str, hint: &str) -> Self {
+        Self {
+            label: label.into(),
+            value: String::new(),
+            hint: hint.into(),
+            kind: Kind::Secret,
         }
     }
     pub fn choice(label: &str, options: &[&str], current: &str, hint: &str) -> Self {
@@ -92,15 +102,15 @@ impl Form {
             _ => {
                 let f = &mut self.fields[self.focus];
                 match (&f.kind, k.code) {
-                    (Kind::Text, KeyCode::Char(c))
+                    (Kind::Text | Kind::Secret, KeyCode::Char(c))
                         if !k.modifiers.contains(KeyModifiers::CONTROL) =>
                     {
                         f.value.push(c)
                     }
-                    (Kind::Text, KeyCode::Backspace) => {
+                    (Kind::Text | Kind::Secret, KeyCode::Backspace) => {
                         f.value.pop();
                     }
-                    (Kind::Text, KeyCode::Char('u')) => f.value.clear(),
+                    (Kind::Text | Kind::Secret, KeyCode::Char('u')) => f.value.clear(),
                     (Kind::Toggle, KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right) => {
                         f.value = if f.value == "yes" {
                             "no".into()
@@ -148,8 +158,12 @@ impl Form {
                 Span::raw(" ")
             };
             let shown = match &fld.kind {
-                Kind::Text => {
-                    let mut v = fld.value.clone();
+                Kind::Text | Kind::Secret => {
+                    let mut v = if matches!(fld.kind, Kind::Secret) {
+                        "•".repeat(fld.value.chars().count())
+                    } else {
+                        fld.value.clone()
+                    };
                     if focused {
                         v.push('▏');
                     }

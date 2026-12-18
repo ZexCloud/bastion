@@ -1,5 +1,6 @@
 mod app;
 mod form;
+mod git;
 mod net;
 mod term;
 mod theme;
@@ -37,11 +38,12 @@ enum Cmd {
     Status,
     /// Regenerate configs from bastion.toml and start any service that has entries (headless, good for boot scripts)
     Apply,
-    /// Start a service: rpxy | rpxy-l4
+    /// Start a service: rpxy | rpxy-l4 | hickory-dns | girust
     Start { service: String },
     /// Stop a service
     Stop { service: String },
-    /// Download the latest release of a service into the Bastion home
+    /// Install a service: `girust` downloads the newest release, `girust-git` builds it from source
+    /// (same for rpxy, rpxy-l4, hickory-dns)
     Install { service: String },
     /// Add a command as a tab in the embedded terminal, e.g. `bastion addon add btop btop`
     Addon {
@@ -61,7 +63,9 @@ fn svc(s: &str) -> Result<Service> {
     Service::ALL
         .into_iter()
         .find(|x| x.id() == s)
-        .ok_or_else(|| anyhow::anyhow!("unknown service '{s}' (rpxy | rpxy-l4)"))
+        .ok_or_else(|| {
+            anyhow::anyhow!("unknown service '{s}' (rpxy | rpxy-l4 | hickory-dns | girust)")
+        })
 }
 
 fn main() -> Result<()> {
@@ -146,7 +150,13 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Install { service }) => {
-            println!("{}", svc(&service)?.install(&home)?);
+            let Some((s, src)) = bastion_core::install::parse(&service) else {
+                anyhow::bail!(
+                    "unknown service '{service}' (one of: {})",
+                    bastion_core::install::names().join(", ")
+                );
+            };
+            println!("{}", s.install(&home, src)?);
             Ok(())
         }
         Some(Cmd::Addon { action }) => {

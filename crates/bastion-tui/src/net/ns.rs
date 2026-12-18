@@ -145,7 +145,11 @@ pub fn key(app: &mut App, k: KeyEvent) {
             return;
         }
         KeyCode::Char('i') => {
-            svc_install(app, Service::Hickory);
+            svc_install(app, Service::Hickory, Source::Release);
+            return;
+        }
+        KeyCode::Char('I') => {
+            svc_install(app, Service::Hickory, Source::Git);
             return;
         }
         KeyCode::Char('p') => {

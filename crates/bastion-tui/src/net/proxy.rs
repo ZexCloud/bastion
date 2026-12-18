@@ -122,7 +122,8 @@ pub fn key(app: &mut App, k: KeyEvent) {
             }
         }
         KeyCode::Char('s') => svc_toggle(app, Service::Rpxy),
-        KeyCode::Char('i') => svc_install(app, Service::Rpxy),
+        KeyCode::Char('i') => svc_install(app, Service::Rpxy, Source::Release),
+        KeyCode::Char('I') => svc_install(app, Service::Rpxy, Source::Git),
         KeyCode::Char('p') => {
             let p = &app.cfg.proxy;
             app.modal = Modal::Form(

@@ -59,7 +59,7 @@ impl Module {
         }
     }
     pub fn ready(self) -> bool {
-        matches!(self, Self::Networking | Self::Terminal)
+        matches!(self, Self::Networking | Self::Terminal | Self::Git)
     }
 }
 
@@ -106,6 +106,9 @@ pub enum FormId {
     NsZone,
     NsRecord(usize, Option<usize>),
     NsSettings,
+    GitSettings,
+    GitSetup,
+    GitPromote,
 }
 
 #[derive(Clone)]
@@ -153,6 +156,9 @@ pub struct App {
     pub sel_preset: TableState,
     pub sel_zone: TableState,
     pub sel_rec: TableState,
+    /// girust's answer to "do you still need first-run setup?", refreshed while the Git goal is open
+    pub git_inst: Option<bastion_core::girust::Instance>,
+    pub git_polled: Instant,
     // live data
     pub ifaces: Vec<netinfo::Iface>,
     pub rates: HashMap<String, (u64, u64)>,
@@ -196,6 +202,8 @@ impl App {
             sel_preset: sel(),
             sel_zone: sel(),
             sel_rec: sel(),
+            git_inst: None,
+            git_polled: Instant::now() - std::time::Duration::from_secs(60),
             ifaces: vec![],
             rates: HashMap::new(),
             hist: HashMap::new(),
@@ -300,6 +308,22 @@ impl App {
                 self.wg_stats.insert(n, st);
             }
         }
+        if self.module == Module::Git
+            && matches!(
+                bastion_core::service::Service::Girust.status(&self.home),
+                bastion_core::service::Status::Running(_)
+            )
+        {
+            // girust logs every request, so ask rarely
+            if self.git_polled.elapsed().as_secs() >= 4
+                || self.git_inst.is_none() && self.git_polled.elapsed().as_secs() >= 2
+            {
+                self.git_inst = self.cfg.girust.instance();
+                self.git_polled = Instant::now();
+            }
+        } else {
+            self.git_inst = None;
+        }
         self.last_sample = Instant::now();
     }
 
@@ -399,8 +423,10 @@ impl App {
             }
             _ => {}
         }
-        if self.module == Module::Networking {
-            net::key(self, k);
+        match self.module {
+            Module::Networking => net::key(self, k),
+            Module::Git => crate::git::key(self, k),
+            _ => {}
         }
     }
 
@@ -411,7 +437,7 @@ impl App {
 
     pub fn paste(&mut self, s: &str) {
         if let Modal::Form(_, f) = &mut self.modal {
-            if let crate::form::Kind::Text = f.fields[f.focus].kind {
+            if let crate::form::Kind::Text | crate::form::Kind::Secret = f.fields[f.focus].kind {
                 f.fields[f.focus].value.push_str(s.trim_end());
             }
         } else if self.module == Module::Terminal {
@@ -435,6 +461,7 @@ impl App {
         self.sidebar(f, cols[0]);
         match self.module {
             Module::Networking => net::draw(self, f, cols[1]),
+            Module::Git => crate::git::draw(self, f, cols[1]),
             Module::Terminal => {
                 let c = self.cfg.clone();
                 self.terms.draw(f, cols[1], &c)
@@ -575,6 +602,10 @@ impl App {
                 h.push(("←/→", "section"));
                 h.push(("↑/↓", "select"));
             }
+            if self.module == Module::Git {
+                h.push(("s", "start/stop"));
+                h.push(("c", "configure"));
+            }
             h.push(("q", "quit (services keep running)"));
             hints(&h)
         };
@@ -606,13 +637,6 @@ fn planned(f: &mut Frame, r: Rect, m: Module) {
                 "Stalwart file storage browser",
                 "backups and snapshots",
                 "disk usage at a glance",
-            ],
-        ),
-        Module::Git => (
-            "Git hosting",
-            &[
-                "waits for the Rust git host being built in another session",
-                "repos, users, SSH keys, hooks",
             ],
         ),
         Module::Containers => (

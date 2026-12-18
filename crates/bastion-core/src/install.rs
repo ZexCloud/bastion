@@ -1,0 +1,341 @@
+//! Installing the daemons Bastion drives, following the Arch Linux packaging scheme:
+//!
+//! * `girust`      downloads the newest published release (pre-releases too, where the
+//!   project is still in pre-release; see `Service::allow_prerelease`),
+//! * `girust-git`  builds the current default branch from source.
+//!
+//! The same suffix works for every service: `rpxy`, `rpxy-git`, `rpxy-l4-git`, ...
+
+use crate::{paths::Home, service::Service};
+use anyhow::{Context, Result, bail};
+use serde_json::Value;
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A prebuilt release published on GitHub.
+    Release,
+    /// Built from the repository's default branch on this machine.
+    Git,
+}
+
+/// `"girust-git"` -> `(Girust, Git)`, `"rpxy"` -> `(Rpxy, Release)`.
+pub fn parse(name: &str) -> Option<(Service, Source)> {
+    let (base, src) = match name.strip_suffix("-git") {
+        Some(b) => (b, Source::Git),
+        None => (name, Source::Release),
+    };
+    Service::ALL
+        .into_iter()
+        .find(|s| s.id() == base)
+        .map(|s| (s, src))
+}
+
+/// All names `bastion install` accepts, for help texts.
+pub fn names() -> Vec<String> {
+    Service::ALL
+        .into_iter()
+        .flat_map(|s| [s.id().to_string(), format!("{}-git", s.id())])
+        .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Asset {
+    pub tag: String,
+    pub name: String,
+    pub url: String,
+}
+
+fn arch_names(arch: &str) -> &'static [&'static str] {
+    match arch {
+        "x86_64" => &["x86_64", "amd64", "x64"],
+        "aarch64" => &["aarch64", "arm64"],
+        _ => &[],
+    }
+}
+
+fn score(name: &str, arch: &str, id: &str) -> Option<i32> {
+    let n = name.to_lowercase();
+    if !(n.ends_with(".tar.gz") || n.ends_with(".tgz") || n.ends_with(".tar.xz")) {
+        return None;
+    }
+    if !n.contains("linux") || !arch_names(arch).iter().any(|a| n.contains(a)) {
+        return None;
+    }
+    let mut s = 0;
+    if n.contains("musl") {
+        s += 4; // static, runs on any distro
+    }
+    if n == format!("{id}-{arch}-unknown-linux-musl.tar.gz") {
+        s += 8;
+    }
+    if n.starts_with(id) {
+        s += 1;
+    }
+    Some(s)
+}
+
+/// Newest release (as GitHub lists them) that has a usable Linux build for `arch`.
+pub fn pick_asset(releases: &Value, arch: &str, id: &str, prerelease_ok: bool) -> Option<Asset> {
+    for r in releases.as_array()? {
+        if r["draft"].as_bool() == Some(true) {
+            continue;
+        }
+        if r["prerelease"].as_bool() == Some(true) && !prerelease_ok {
+            continue;
+        }
+        let best = r["assets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| {
+                let name = a["name"].as_str()?;
+                let url = a["browser_download_url"].as_str()?;
+                Some((score(name, arch, id)?, name.to_string(), url.to_string()))
+            })
+            .max_by_key(|x| x.0);
+        if let Some((_, name, url)) = best {
+            return Some(Asset {
+                tag: r["tag_name"].as_str().unwrap_or("?").to_string(),
+                name,
+                url,
+            });
+        }
+    }
+    None
+}
+
+/// Run a command without letting it draw over the dashboard; errors carry its stderr tail.
+fn run(cmd: &mut Command, what: &str) -> Result<String> {
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("{what}: could not start (is it installed?)"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let lines: Vec<&str> = err.lines().collect();
+        let tail = lines[lines.len().saturating_sub(8)..].join("\n");
+        bail!("{what} failed:\n{tail}");
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn have(tool: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(tool).is_file()))
+}
+
+fn arch() -> Result<&'static str> {
+    match std::env::consts::ARCH {
+        "x86_64" => Ok("x86_64"),
+        "aarch64" => Ok("aarch64"),
+        a => bail!("no prebuilt binaries for {a}; use the -git variant to build from source"),
+    }
+}
+
+pub fn install(svc: Service, src: Source, h: &Home) -> Result<String> {
+    h.ensure()?;
+    match src {
+        Source::Release => install_release(svc, h),
+        Source::Git => install_git(svc, h),
+    }
+}
+
+fn install_release(svc: Service, h: &Home) -> Result<String> {
+    if svc == Service::Hickory {
+        // hickory publishes no binaries: its "release" is the crates.io version
+        let tmp = h.root.join("build").join(svc.id());
+        run(
+            Command::new("cargo")
+                .args(["install", "hickory-dns", "--locked", "--root"])
+                .arg(&tmp),
+            "cargo install hickory-dns",
+        )?;
+        place(&tmp.join("bin").join(svc.id()), h, svc)?;
+        let _ = std::fs::remove_dir_all(&tmp);
+        return finish(svc, h, "crates.io release (built here)");
+    }
+    let arch = arch()?;
+    let url = format!(
+        "https://api.github.com/repos/{}/releases?per_page=20",
+        svc.repo()
+    );
+    let json = run(
+        Command::new("curl").args(["-fsSL", "-H", "Accept: application/vnd.github+json", &url]),
+        "asking GitHub for releases",
+    )?;
+    let releases: Value = serde_json::from_str(&json).context("GitHub sent unreadable JSON")?;
+    let Some(asset) = pick_asset(&releases, arch, svc.id(), svc.allow_prerelease()) else {
+        bail!(
+            "{id} has no Linux {arch} release to download yet. Try `bastion install {id}-git` to build it from source.",
+            id = svc.id()
+        );
+    };
+    let work = h.root.join("build").join(format!("{}-dl", svc.id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work)?;
+    let archive = work.join("archive");
+    run(
+        Command::new("curl")
+            .args(["-fsSL", "--retry", "3", "-o"])
+            .arg(&archive)
+            .arg(&asset.url),
+        "downloading the release",
+    )?;
+    let unpack = work.join("out");
+    std::fs::create_dir_all(&unpack)?;
+    run(
+        Command::new("tar")
+            .arg("xf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&unpack),
+        "unpacking the release",
+    )?;
+    let Some(bin) = find_file(&unpack, svc.id()) else {
+        bail!("{} does not contain a '{}' program", asset.name, svc.id());
+    };
+    place(&bin, h, svc)?;
+    let _ = std::fs::remove_dir_all(&work);
+    finish(svc, h, &format!("release {}", asset.tag))
+}
+
+fn install_git(svc: Service, h: &Home) -> Result<String> {
+    if !have("cargo") {
+        bail!("building from source needs a Rust toolchain (cargo) on this machine");
+    }
+    let url = format!("https://github.com/{}", svc.repo());
+    if svc == Service::Girust {
+        return build_girust(h, &url);
+    }
+    let rev = run(
+        Command::new("git").args(["ls-remote", &url, "HEAD"]),
+        "git ls-remote",
+    )
+    .ok()
+    .and_then(|s| s.get(..7).map(String::from))
+    .unwrap_or_default();
+    let tmp = h.root.join("build").join(svc.id());
+    run(
+        Command::new("cargo")
+            .args(["install", "--git", &url, "--locked", "--root"])
+            .arg(&tmp)
+            .arg(svc.package()),
+        &format!("building {} from source", svc.id()),
+    )?;
+    place(&tmp.join("bin").join(svc.id()), h, svc)?;
+    let _ = std::fs::remove_dir_all(&tmp);
+    finish(svc, h, &format!("git {rev} (built here)"))
+}
+
+/// girust embeds its web app, which needs Node to build: without it the server still works
+/// (API only), and we say so.
+fn build_girust(h: &Home, url: &str) -> Result<String> {
+    let dir = h.root.join("src").join("girust");
+    if dir.join(".git").is_dir() {
+        run(
+            Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["fetch", "--depth", "1", "origin"]),
+            "git fetch",
+        )?;
+        run(
+            Command::new("git")
+                .arg("-C")
+                .arg(&dir)
+                .args(["reset", "--hard", "FETCH_HEAD"]),
+            "git reset",
+        )?;
+    } else {
+        std::fs::create_dir_all(dir.parent().unwrap())?;
+        run(
+            Command::new("git")
+                .args(["clone", "--depth", "1", url])
+                .arg(&dir),
+            "git clone",
+        )?;
+    }
+    let mut note = String::new();
+    let web = dir.join("web");
+    if web.join("package.json").is_file() {
+        if have("npm") {
+            run(Command::new("npm").arg("ci").current_dir(&web), "npm ci")?;
+            run(
+                Command::new("npm").args(["run", "build"]).current_dir(&web),
+                "npm run build",
+            )?;
+        } else {
+            note = " (no npm found: built WITHOUT the web interface)".into();
+        }
+    }
+    run(
+        Command::new("cargo")
+            .args(["build", "--release", "--locked"])
+            .current_dir(&dir),
+        "building girust from source",
+    )?;
+    place(&dir.join("target/release/girust"), h, Service::Girust)?;
+    let rev = run(
+        Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["rev-parse", "--short", "HEAD"]),
+        "git rev-parse",
+    )
+    .unwrap_or_default();
+    finish(
+        Service::Girust,
+        h,
+        &format!("git {} (built here){note}", rev.trim()),
+    )
+}
+
+/// rpxy's archive holds `rpxy-x86_64-unknown-linux-musl`, others hold plain `girust`.
+pub fn is_program(file: &str, id: &str) -> bool {
+    file == id || (file.starts_with(&format!("{id}-")) && !file.contains('.'))
+}
+
+fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+    for e in std::fs::read_dir(dir).ok()?.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if let Some(f) = find_file(&p, name) {
+                return Some(f);
+            }
+        } else if is_program(&e.file_name().to_string_lossy(), name) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+/// Copy into `bin/` through a temp name so a running copy is replaced, not overwritten.
+fn place(from: &Path, h: &Home, svc: Service) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    if !from.is_file() {
+        bail!("build did not produce {}", from.display());
+    }
+    let dest = h.bin_dir().join(svc.id());
+    let tmp = h.bin_dir().join(format!(".{}.new", svc.id()));
+    std::fs::copy(from, &tmp)?;
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::rename(&tmp, &dest)?;
+    Ok(())
+}
+
+fn finish(svc: Service, h: &Home, what: &str) -> Result<String> {
+    std::fs::write(svc.version_path(h), what)?;
+    Ok(format!(
+        "installed {} · {what}{}",
+        svc.id(),
+        if matches!(svc.status(h), crate::service::Status::Running(_)) {
+            " · restart it to use the new version"
+        } else {
+            ""
+        }
+    ))
+}

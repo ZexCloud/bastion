@@ -11,6 +11,7 @@ pub enum Service {
     Rpxy,
     RpxyL4,
     Hickory,
+    Girust,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,13 +21,19 @@ pub enum Status {
 }
 
 impl Service {
-    pub const ALL: [Service; 3] = [Service::Rpxy, Service::RpxyL4, Service::Hickory];
+    pub const ALL: [Service; 4] = [
+        Service::Rpxy,
+        Service::RpxyL4,
+        Service::Hickory,
+        Service::Girust,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
             Self::Rpxy => "rpxy",
             Self::RpxyL4 => "rpxy-l4",
             Self::Hickory => "hickory-dns",
+            Self::Girust => "girust",
         }
     }
     pub fn title(self) -> &'static str {
@@ -34,18 +41,39 @@ impl Service {
             Self::Rpxy => "HTTP(S) proxy",
             Self::RpxyL4 => "L4 proxy",
             Self::Hickory => "DNS server",
+            Self::Girust => "Git host",
         }
     }
-    /// rpxy and rpxy-l4 watch their config file; hickory must be restarted.
+    /// rpxy and rpxy-l4 watch their config file; the others must be restarted.
     pub fn hot_reloads(self) -> bool {
-        self != Self::Hickory
+        matches!(self, Self::Rpxy | Self::RpxyL4)
     }
-    fn release_base(self) -> &'static str {
+    /// GitHub `owner/name` of the project.
+    pub fn repo(self) -> &'static str {
         match self {
-            Self::Rpxy => "https://github.com/junkurihara/rust-rpxy/releases/latest/download",
-            Self::RpxyL4 => "https://github.com/junkurihara/rust-rpxy-l4/releases/latest/download",
-            Self::Hickory => "",
+            Self::Rpxy => "junkurihara/rust-rpxy",
+            Self::RpxyL4 => "junkurihara/rust-rpxy-l4",
+            Self::Hickory => "hickory-dns/hickory-dns",
+            Self::Girust => "ZexCloud/girust",
         }
+    }
+    /// Cargo package to build for the `-git` variant.
+    pub fn package(self) -> &'static str {
+        self.id()
+    }
+    /// girust is still in pre-release; the third-party daemons are only fetched from stable releases.
+    pub fn allow_prerelease(self) -> bool {
+        self == Self::Girust
+    }
+    pub fn version_path(self, h: &Home) -> PathBuf {
+        h.bin_dir().join(format!("{}.version", self.id()))
+    }
+    /// Where the installed copy came from, e.g. "release 0.14.1" or "git 1a2b3c4 (built here)".
+    pub fn installed_from(self, h: &Home) -> Option<String> {
+        std::fs::read_to_string(self.version_path(h))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
     }
 
     pub fn config_path(self, h: &Home) -> PathBuf {
@@ -121,6 +149,7 @@ impl Service {
                 cfg.nameserver.validate(),
                 cfg.nameserver.render(&h.zone_dir()),
             ),
+            Self::Girust => (cfg.girust.validate(), cfg.girust.render(h, cfg)),
         };
         if !errs.is_empty() {
             bail!("{}", errs.join("; "));
@@ -160,7 +189,12 @@ impl Service {
             .append(true)
             .open(self.log_path(h))?;
         use std::os::unix::process::CommandExt;
-        let mut child = std::process::Command::new(bin)
+        let mut cmd = std::process::Command::new(bin);
+        if self == Self::Girust {
+            std::fs::create_dir_all(cfg.girust.data_path(h))?;
+            cmd.arg("serve");
+        }
+        let mut child = cmd
             .arg("--config")
             .arg(&conf)
             .stdin(std::process::Stdio::null())
@@ -231,67 +265,9 @@ impl Service {
         lines[lines.len().saturating_sub(n)..].to_vec()
     }
 
-    /// Download the latest static (musl) release from GitHub into `bin/`.
-    pub fn install(self, h: &Home) -> Result<String> {
-        h.ensure()?;
-        if self == Self::Hickory {
-            // no prebuilt binaries are published: build the pure-Rust crate from crates.io
-            let st = std::process::Command::new("cargo")
-                .args(["install", "hickory-dns", "--locked", "--root"])
-                .arg(&h.root)
-                .status()
-                .context("cargo is required to build hickory-dns")?;
-            if !st.success() {
-                bail!("cargo install hickory-dns failed");
-            }
-            let _ = std::fs::rename(
-                h.root.join("bin/hickory-dns"),
-                h.bin_dir().join("hickory-dns"),
-            );
-            return Ok(format!(
-                "installed {}",
-                h.bin_dir().join("hickory-dns").display()
-            ));
-        }
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "x86_64",
-            "aarch64" => "aarch64",
-            a => bail!("no prebuilt {} for {a}", self.id()),
-        };
-        let url = format!(
-            "{}/{}-{arch}-unknown-linux-musl.tar.gz",
-            self.release_base(),
-            self.id()
-        );
-        let dir = h.bin_dir();
-        let tmp = dir.join(format!("{}.download", self.id()));
-        let st = std::process::Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
-            .arg(&tmp)
-            .arg(&url)
-            .status()
-            .context("curl is required to download releases")?;
-        if !st.success() {
-            bail!("download failed: {url}");
-        }
-        let st = std::process::Command::new("tar")
-            .arg("xzf")
-            .arg(&tmp)
-            .arg("-C")
-            .arg(&dir)
-            .status()
-            .context("tar is required")?;
-        let _ = std::fs::remove_file(&tmp);
-        if !st.success() {
-            bail!("could not unpack {url}");
-        }
-        let bin = dir.join(self.id());
-        if !bin.is_file() {
-            bail!("archive did not contain {}", self.id());
-        }
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
-        Ok(format!("installed {}", bin.display()))
+    /// Install from the newest release (`Source::Release`) or build from source (`Source::Git`).
+    pub fn install(self, h: &Home, src: crate::install::Source) -> Result<String> {
+        crate::install::install(self, src, h)
     }
 }
 

@@ -15,7 +15,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
 
     // --- service cards
     let cards = Layout::horizontal([Constraint::Ratio(1, 5); 5]).split(rows[0]);
-    for (i, svc) in Service::ALL.iter().enumerate() {
+    for (i, svc) in Service::ALL.iter().take(3).enumerate() {
         let st = svc.status(&app.home);
         let (p, d) = match st {
             Status::Running(_) => (
@@ -35,6 +35,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             Service::Rpxy => format!("{} sites", app.cfg.proxy.apps.len()),
             Service::RpxyL4 => format!("{} routes", app.cfg.l4.routes.len()),
             Service::Hickory => format!("{} zones", app.cfg.nameserver.zones.len()),
+            Service::Girust => String::new(),
         };
         f.render_widget(
             Paragraph::new(vec![

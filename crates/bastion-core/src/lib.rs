@@ -6,6 +6,8 @@
 
 pub mod config;
 pub mod dns;
+pub mod girust;
+pub mod install;
 pub mod l4;
 pub mod nameserver;
 pub mod netinfo;

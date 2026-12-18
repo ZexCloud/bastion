@@ -7,7 +7,10 @@ mod wg;
 
 use crate::{app::*, form::Form, theme::*};
 use anyhow::{Result, bail};
-use bastion_core::service::{Service, Status};
+use bastion_core::{
+    install::Source,
+    service::{Service, Status},
+};
 use ratatui::{
     Frame,
     crossterm::event::{KeyCode, KeyEvent},
@@ -82,6 +85,9 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::NsZone => ns::submit_zone(app, form),
         FormId::NsRecord(z, r) => ns::submit_record(app, *z, *r, form),
         FormId::NsSettings => ns::submit_settings(app, form),
+        FormId::GitSettings => crate::git::submit_settings(app, form),
+        FormId::GitSetup => crate::git::submit_setup(app, form),
+        FormId::GitPromote => crate::git::submit_promote(app, form),
     }
 }
 
@@ -197,11 +203,13 @@ pub fn svc_toggle(app: &mut App, svc: Service) {
     }
 }
 
-pub fn svc_install(app: &mut App, svc: Service) {
+pub fn svc_install(app: &mut App, svc: Service, src: Source) {
     let h = app.home.clone();
-    app.spawn(&format!("downloading {}", svc.id()), move || {
-        svc.install(&h)
-    });
+    let what = match src {
+        Source::Release => format!("downloading {}", svc.id()),
+        Source::Git => format!("building {} from source (this takes a while)", svc.id()),
+    };
+    app.spawn(&what, move || svc.install(&h, src));
 }
 
 /// The status card shared by both proxy tabs.
@@ -218,9 +226,15 @@ pub fn svc_card(app: &App, svc: Service, extra: Vec<Span<'static>>) -> Paragraph
         Status::Stopped => (pill("○ stopped", BAD), String::new()),
     };
     let bin = match svc.binary(&app.home) {
-        Some(p) => Span::styled(p.display().to_string(), dim()),
+        Some(p) => Span::styled(
+            match svc.installed_from(&app.home) {
+                Some(v) => format!("{}  ·  {v}", p.display()),
+                None => p.display().to_string(),
+            },
+            dim(),
+        ),
         None => Span::styled(
-            "not installed, press i to download the latest release",
+            "not installed: i = download release · I = build from source",
             bold(WARN),
         ),
     };
@@ -234,7 +248,15 @@ pub fn svc_card(app: &App, svc: Service, extra: Vec<Span<'static>>) -> Paragraph
     let l3 = Line::from(vec![
         Span::styled(" config  ", dim()),
         Span::styled(
-            format!("{} (auto-reloaded)", svc.config_path(&app.home).display()),
+            format!(
+                "{} ({})",
+                svc.config_path(&app.home).display(),
+                if svc.hot_reloads() {
+                    "auto-reloaded"
+                } else {
+                    "restarted on change"
+                }
+            ),
             dim(),
         ),
     ]);

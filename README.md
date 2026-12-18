@@ -14,7 +14,7 @@ use Bastion as soon as the first one exists.
 | F2 | **Terminal**: embedded shell + any TUI as an "add-on" tab | working |
 | F3 | Mail, calendar, files via [Stalwart] | planned |
 | F4 | Files / storage | planned |
-| F5 | Git hosting (waits for the Rust git host) | planned |
+| F5 | Git hosting on [girust](https://github.com/ZexCloud/girust): install, config, first-run setup, backups, proxy site | v0.3 |
 | F6 | Containers (pure-Rust OCI runtime) | planned |
 
 [rpxy]: https://github.com/junkurihara/rust-rpxy
@@ -32,8 +32,10 @@ Bastion supervises the real binaries (detached, pidfile in `run/`), so they surv
 ```
 bastion   (short form: bst)  # open the dashboard
 bastion status               # headless: what is running
-bastion install rpxy         # download latest static release into ~/.bastion/bin
+bastion install rpxy         # newest release (static build) into ~/.bastion/bin
 bastion install rpxy-l4
+bastion install girust       # newest girust release, pre-releases included
+bastion install girust-git   # ...or build it from source (needs cargo; npm adds the web UI)
 bastion apply                # headless: regenerate + start everything (boot scripts / systemd)
 bastion start|stop rpxy
 bastion addon add btop btop  # new tab in the embedded terminal
@@ -47,6 +49,7 @@ bastion addon add btop btop  # new tab in the embedded terminal
   Unmatched traffic is dropped. Optional PROXY protocol so a proxy behind it still sees real client IPs.
 * **WireGuard** tunnels, automatic keys (pure Rust x25519), per-client addresses, QR codes, live handshake/transfer.
 * **DNS resolver** pick the resolver for this machine (Quad9, Mullvad, Cloudflare, ... or custom), DNS-over-TLS via systemd-resolved.
+* **Git host** (F5) runs [girust](https://github.com/ZexCloud/girust): Bastion writes its `server.toml`, supervises it, can add it to the HTTP proxy under your domain (with `trusted_proxies` set), creates the first administrator from a form (the same thing the web `/setup` page does), lists/promotes accounts and makes online backups into `~/.bastion/backups/`.
 * **DNS server** authoritative name server on [hickory-dns](https://github.com/hickory-dns/hickory-dns): zones, A/AAAA/CNAME/MX/TXT/NS/SRV/CAA records, serial bumped automatically, server restarted on every change (hickory has no hot reload).
 
 ### Keys
@@ -80,3 +83,7 @@ Adding a goal = a new module in core + a screen in the TUI.
 ## Licence
 
 MIT for now.
+
+## Install names (Arch scheme)
+
+Every service can be installed two ways: `NAME` downloads the newest release from GitHub, `NAME-git` builds the default branch from source (`rpxy-git`, `rpxy-l4-git`, `hickory-dns-git`, `girust-git`). In the dashboard press `i` for the release and `I` for the git build. Third-party daemons use stable releases only; girust also takes pre-releases while it has no stable one. hickory-dns publishes no binaries, so its "release" is the crates.io version, built here.

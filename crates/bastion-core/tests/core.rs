@@ -176,3 +176,88 @@ fn nameserver_zone_renders() {
         .is_err()
     );
 }
+
+#[test]
+fn install_names_follow_the_arch_scheme() {
+    use bastion_core::{
+        install::{Source, parse},
+        service::Service,
+    };
+    assert_eq!(parse("girust"), Some((Service::Girust, Source::Release)));
+    assert_eq!(parse("girust-git"), Some((Service::Girust, Source::Git)));
+    assert_eq!(parse("rpxy-l4-git"), Some((Service::RpxyL4, Source::Git)));
+    assert_eq!(parse("rpxy-l4"), Some((Service::RpxyL4, Source::Release)));
+    assert_eq!(parse("nope-git"), None);
+}
+
+#[test]
+fn release_picker_prefers_static_builds_and_skips_prereleases_unless_allowed() {
+    use bastion_core::install::pick_asset;
+    let rel = serde_json::json!([
+        {"tag_name":"v0.3.0-pre","prerelease":true,"draft":false,"assets":[
+            {"name":"girust-aarch64-unknown-linux-musl.tar.gz","browser_download_url":"https://x/pre-arm"},
+            {"name":"girust-x86_64-unknown-linux-musl.tar.gz","browser_download_url":"https://x/pre-x86"},
+            {"name":"SHA256SUMS","browser_download_url":"https://x/sums"}]},
+        {"tag_name":"v0.2.0","prerelease":false,"draft":false,"assets":[
+            {"name":"girust-x86_64-unknown-linux-gnu.tar.gz","browser_download_url":"https://x/gnu"},
+            {"name":"girust-x86_64-unknown-linux-musl.tar.gz","browser_download_url":"https://x/musl"}]},
+    ]);
+    let a = pick_asset(&rel, "x86_64", "girust", true).unwrap();
+    assert_eq!(
+        (a.tag.as_str(), a.url.as_str()),
+        ("v0.3.0-pre", "https://x/pre-x86")
+    );
+    let a = pick_asset(&rel, "aarch64", "girust", true).unwrap();
+    assert_eq!(a.url, "https://x/pre-arm");
+    // stable only: falls back to the older release, and prefers musl over gnu
+    let a = pick_asset(&rel, "x86_64", "girust", false).unwrap();
+    assert_eq!(
+        (a.tag.as_str(), a.url.as_str()),
+        ("v0.2.0", "https://x/musl")
+    );
+    // no aarch64 build in the stable release
+    assert!(pick_asset(&rel, "aarch64", "girust", false).is_none());
+}
+
+#[test]
+fn girust_config_renders_and_wires_the_proxy() {
+    use bastion_core::{Config, Home, girust};
+    let h = Home {
+        root: "/tmp/bst-test".into(),
+    };
+    let mut cfg = Config::default();
+    cfg.girust.domain = "git.example.org".into();
+    cfg.girust.ssh_port = 2222;
+    cfg.proxy.acme_email = "me@example.org".into();
+    assert!(girust::sync_proxy(&mut cfg));
+    let app = cfg.proxy.apps.iter().find(|a| a.name == "girust").unwrap();
+    assert_eq!(app.server_name, "git.example.org");
+    assert_eq!(app.upstreams[0].location, "127.0.0.1:3000");
+    let toml = cfg.girust.render(&h, &cfg);
+    assert!(
+        toml.contains("public_base_url = \"https://git.example.org\""),
+        "{toml}"
+    );
+    assert!(toml.contains("trusted_proxies"));
+    assert!(toml.contains("ssh_port = 2222"));
+    assert!(toml.contains("data_dir = \"/tmp/bst-test/girust/data\""));
+    assert!(toml.parse::<toml::Table>().is_ok());
+    // clearing the domain removes the proxy site again
+    cfg.girust.domain.clear();
+    assert!(girust::sync_proxy(&mut cfg));
+    assert!(cfg.proxy.apps.iter().all(|a| a.name != "girust"));
+    let mut bad = cfg.girust.clone();
+    bad.signup = "maybe".into();
+    bad.ssh_port = bad.port;
+    assert_eq!(bad.validate().len(), 2);
+}
+
+#[test]
+fn program_names_inside_release_archives() {
+    // real rpxy archives hold `rpxy-x86_64-unknown-linux-musl`, not `rpxy`
+    use bastion_core::install::is_program;
+    assert!(is_program("rpxy-x86_64-unknown-linux-musl", "rpxy"));
+    assert!(is_program("girust", "girust"));
+    assert!(!is_program("rpxy-x86_64-unknown-linux-musl.sha256", "rpxy"));
+    assert!(!is_program("README.md", "rpxy"));
+}
