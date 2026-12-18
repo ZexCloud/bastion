@@ -141,7 +141,7 @@ impl Terminals {
             )
             .select(self.active)
             .style(dim())
-            .highlight_style(bold(ACCENT).add_modifier(ratatui::style::Modifier::UNDERLINED)),
+            .highlight_style(bold(accent()).add_modifier(ratatui::style::Modifier::UNDERLINED)),
             rows[0],
         );
 
@@ -194,7 +194,7 @@ impl Terminals {
         }
         if s.exited {
             let msg = Line::from(vec![
-                pill("process exited", WARN),
+                pill("process exited", warn()),
                 Span::styled("  press Enter to start it again", dim()),
             ]);
             f.render_widget(

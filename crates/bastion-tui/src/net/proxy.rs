@@ -28,12 +28,12 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         .iter()
         .map(|a| {
             let tls_c = match a.tls {
-                Tls::Off => WARN,
-                _ => GOOD,
+                Tls::Off => warn(),
+                _ => good(),
             };
             Row::new(vec![
-                Cell::from(a.name.clone()).style(bold(TEXT)),
-                Cell::from(a.server_name.clone()).style(Style::default().fg(ACCENT)),
+                Cell::from(a.name.clone()).style(bold(text())),
+                Cell::from(a.server_name.clone()).style(Style::default().fg(accent())),
                 Cell::from(a.tls.label()).style(Style::default().fg(tls_c)),
                 Cell::from(
                     a.upstreams
@@ -51,7 +51,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         p.apps.len()
     );
     if body.is_empty() {
-        f.render_widget(Paragraph::new(vec![Line::raw(""), Line::from(Span::styled("  No sites yet. Press n to publish your first one:", bold(TEXT))), Line::from(Span::styled("  domain → where the app really runs, with HTTPS from Let's Encrypt in one step.", dim()))]).block(panel(title, true)), rows[1]);
+        f.render_widget(Paragraph::new(vec![Line::raw(""), Line::from(Span::styled("  No sites yet. Press n to publish your first one:", bold(text()))), Line::from(Span::styled("  domain → where the app really runs, with HTTPS from Let's Encrypt in one step.", dim()))]).block(panel(title, true)), rows[1]);
     } else {
         f.render_stateful_widget(
             Table::new(

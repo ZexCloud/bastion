@@ -10,6 +10,101 @@ fn cur(app: &App) -> Option<usize> {
 }
 
 pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
+    let n = app.tunnels.len();
+    let h = (n.clamp(1, 6) as u16 + 3).min(r.height / 3);
+    let rows = Layout::vertical([Constraint::Min(8), Constraint::Length(h)]).split(r);
+    draw_managed(app, f, rows[0]);
+    draw_detected(app, f, rows[1]);
+}
+
+fn draw_detected(app: &App, f: &mut Frame, r: Rect) {
+    let title = "Other VPNs found on this machine   , . pick · x status";
+    if app.tunnels.is_empty() {
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                " none: looks for Tailscale, NetBird, ZeroTier, Nebula, Mullvad, NordVPN, WARP and other wg interfaces",
+                dim(),
+            )))
+            .block(panel(title, false)),
+            r,
+        );
+        return;
+    }
+    let head = Row::new(
+        [
+            "",
+            "Interface",
+            "VPN",
+            "Kind",
+            "Address",
+            "↓ in",
+            "↑ out",
+            "Daemon",
+        ]
+        .map(|h| Cell::from(h).style(dim())),
+    );
+    let body: Vec<Row> = app
+        .tunnels
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            let ifc = app.ifaces.iter().find(|x| x.name == t.iface);
+            let up = ifc.is_some_and(|x| x.up);
+            let (rx, tx) = app.rates.get(&t.iface).copied().unwrap_or((0, 0));
+            let daemon = match t.daemon {
+                Some(true) => Span::styled("running", Style::default().fg(good())),
+                Some(false) => Span::styled("not running", Style::default().fg(warn())),
+                None => Span::styled("-", dim()),
+            };
+            let row = Row::new(vec![
+                Cell::from(Span::styled(
+                    if up { "●" } else { "○" },
+                    Style::default().fg(if up { good() } else { dim_c() }),
+                )),
+                Cell::from(t.iface.clone()).style(bold(text())),
+                Cell::from(t.vendor).style(Style::default().fg(accent())),
+                Cell::from(if t.kernel_wireguard {
+                    "kernel wg"
+                } else {
+                    "userspace"
+                })
+                .style(dim()),
+                Cell::from(
+                    ifc.and_then(|x| x.addrs.first().cloned())
+                        .unwrap_or_default(),
+                ),
+                Cell::from(rate(rx)).style(Style::default().fg(accent())),
+                Cell::from(rate(tx)).style(Style::default().fg(accent2())),
+                Cell::from(daemon),
+            ]);
+            if i == app.sel_tunnel {
+                row.style(selected())
+            } else {
+                row
+            }
+        })
+        .collect();
+    f.render_widget(
+        Table::new(
+            body,
+            [
+                Constraint::Length(2),
+                Constraint::Length(14),
+                Constraint::Length(12),
+                Constraint::Length(10),
+                Constraint::Min(18),
+                Constraint::Length(11),
+                Constraint::Length(11),
+                Constraint::Length(12),
+            ],
+        )
+        .header(head)
+        .block(panel(title, false)),
+        r,
+    );
+}
+
+fn draw_managed(app: &mut App, f: &mut Frame, r: Rect) {
     let cols = Layout::horizontal([Constraint::Length(26), Constraint::Min(30)]).split(r);
     let ifs = &app.cfg.wireguard.interfaces;
     let items: Vec<ListItem> = ifs
@@ -21,9 +116,9 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             ListItem::new(Line::from(vec![
                 Span::styled(
                     if up { " ● " } else { " ○ " },
-                    Style::default().fg(if up { GOOD } else { DIM }),
+                    Style::default().fg(if up { good() } else { dim_c() }),
                 ),
-                Span::styled(format!("{:<8}", x.name), bold(TEXT)),
+                Span::styled(format!("{:<8}", x.name), bold(text())),
                 Span::styled(format!("{} peers", x.peers.len()), dim()),
             ]))
             .style(if on { selected() } else { Style::default() })
@@ -38,7 +133,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let Some(i) = cur(app) else {
         let _ = empty;
         f.render_widget(Paragraph::new(vec![
-            Line::raw(""), Line::from(Span::styled("  No WireGuard tunnels yet. Press n to create one.", bold(TEXT))),
+            Line::raw(""), Line::from(Span::styled("  No WireGuard tunnels yet. Press n to create one.", bold(text()))),
             Line::from(Span::styled("  Bastion generates keys, hands out addresses, and makes a ready-to-scan QR code for each phone or laptop.", dim())),
         ]).block(panel("WireGuard", true)), cols[1]);
         return;
@@ -50,18 +145,18 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         Line::from(vec![
             Span::raw(" "),
             if up {
-                pill("● up", GOOD)
+                pill("● up", good())
             } else {
-                pill("○ down", BAD)
+                pill("○ down", bad())
             },
             Span::styled(
                 format!("   {}  ·  udp/{}", ifc.address, ifc.listen_port),
-                Style::default().fg(TEXT),
+                Style::default().fg(text()),
             ),
         ]),
         Line::from(vec![
             Span::styled(" public key ", dim()),
-            Span::styled(ifc.public_key(), Style::default().fg(ACCENT)),
+            Span::styled(ifc.public_key(), Style::default().fg(accent())),
         ]),
         Line::from(vec![
             Span::styled(" endpoint   ", dim()),
@@ -111,22 +206,22 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                     let age = now.saturating_sub(s.last_handshake);
                     (
                         format!("{} ago", dur(age)),
-                        if age < 180 { GOOD } else { WARN },
+                        if age < 180 { good() } else { warn() },
                     )
                 }
-                Some(_) => ("never".into(), BAD),
+                Some(_) => ("never".into(), bad()),
                 None => (
                     if up {
                         "n/a".into()
                     } else {
                         "tunnel down".into()
                     },
-                    DIM,
+                    dim_c(),
                 ),
             };
             Row::new(vec![
-                Cell::from(p.name.clone()).style(bold(TEXT)),
-                Cell::from(p.allowed_ips.clone()).style(Style::default().fg(ACCENT)),
+                Cell::from(p.name.clone()).style(bold(text())),
+                Cell::from(p.allowed_ips.clone()).style(Style::default().fg(accent())),
                 Cell::from(hs).style(Style::default().fg(c)),
                 Cell::from(
                     st.map(|s| bastion_core::netinfo::human_bytes(s.rx))
@@ -164,6 +259,27 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
 pub fn key(app: &mut App, k: KeyEvent) {
     let nif = app.cfg.wireguard.interfaces.len();
     match k.code {
+        KeyCode::Char('.') => {
+            app.sel_tunnel = (app.sel_tunnel + 1).min(app.tunnels.len().saturating_sub(1));
+            return;
+        }
+        KeyCode::Char(',') => {
+            app.sel_tunnel = app.sel_tunnel.saturating_sub(1);
+            return;
+        }
+        KeyCode::Char('x') => {
+            if let Some(t) = app.tunnels.get(app.sel_tunnel) {
+                app.modal = Modal::Text {
+                    title: format!("{} · {}", t.vendor, t.iface),
+                    lines: bastion_core::tunnels::status_text(t)
+                        .lines()
+                        .map(String::from)
+                        .collect(),
+                    scroll: 0,
+                };
+            }
+            return;
+        }
         KeyCode::Char(']') => {
             if nif > 0 {
                 app.sel_iface

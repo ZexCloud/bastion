@@ -34,13 +34,13 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 r.server_names.join(",")
             };
             Row::new(vec![
-                Cell::from(r.name.clone()).style(bold(TEXT)),
+                Cell::from(r.name.clone()).style(bold(text())),
                 Cell::from(format!(
                     "{} {}",
                     r.protocol.as_str(),
                     if r.protocol.is_udp() { "udp" } else { "tcp" }
                 ))
-                .style(Style::default().fg(ACCENT2)),
+                .style(Style::default().fg(accent2())),
                 Cell::from(m),
                 Cell::from(r.targets.join(", ")),
                 Cell::from(r.load_balance.as_str()).style(dim()),
@@ -54,7 +54,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     if body.is_empty() {
         f.render_widget(Paragraph::new(vec![
             Line::raw(""),
-            Line::from(Span::styled("  One public port, many services. Press n to add a route, e.g.:", bold(TEXT))),
+            Line::from(Span::styled("  One public port, many services. Press n to add a route, e.g.:", bold(text()))),
             Line::from(Span::styled("   ssh → 10.0.0.2:22   ·   wireguard → 127.0.0.1:51820   ·   tls (SNI mail.example.org) → mail server", dim())),
             Line::from(Span::styled("  Traffic that matches no route is dropped, which keeps the port clean.", dim())),
         ]).block(panel(title, true)), rows[1]);

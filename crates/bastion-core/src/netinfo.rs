@@ -8,6 +8,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 pub struct Iface {
     pub name: String,
     pub up: bool,
+    /// operstate as the kernel says it: up, down, unknown...
+    pub state: String,
     pub mac: String,
     pub mtu: u32,
     pub addrs: Vec<String>,
@@ -20,6 +22,21 @@ fn read(p: String) -> String {
         .unwrap_or_default()
         .trim()
         .to_string()
+}
+
+/// IPv4 first, then global IPv6, link-local last (that is the order people care about).
+fn sorted_addrs(mut a: Vec<String>) -> Vec<String> {
+    let rank = |s: &str| {
+        if !s.contains(':') {
+            0
+        } else if s.starts_with("fe80") {
+            2
+        } else {
+            1
+        }
+    };
+    a.sort_by_key(|s| rank(s));
+    a
 }
 
 pub fn interfaces() -> Vec<Iface> {
@@ -42,11 +59,6 @@ pub fn interfaces() -> Vec<Iface> {
                         .map(|v6| u128::from(v6.ip()).count_ones())
                 }
             });
-            if let IpAddr::V6(v6) = ip {
-                if v6.segments()[0] & 0xffc0 == 0xfe80 {
-                    continue;
-                }
-            }
             addrs
                 .entry(a.interface_name)
                 .or_default()
@@ -66,6 +78,7 @@ pub fn interfaces() -> Vec<Iface> {
         let state = read(format!("{b}/operstate"));
         out.push(Iface {
             up: state == "up" || state == "unknown",
+            state: state.clone(),
             mac: read(format!("{b}/address")),
             mtu: read(format!("{b}/mtu")).parse().unwrap_or(0),
             rx: read(format!("{b}/statistics/rx_bytes"))
@@ -74,7 +87,7 @@ pub fn interfaces() -> Vec<Iface> {
             tx: read(format!("{b}/statistics/tx_bytes"))
                 .parse()
                 .unwrap_or(0),
-            addrs: addrs.remove(&name).unwrap_or_default(),
+            addrs: sorted_addrs(addrs.remove(&name).unwrap_or_default()),
             name,
         });
     }
@@ -193,4 +206,120 @@ pub fn human_bytes(n: u64) -> String {
     } else {
         format!("{v:.1} {}", U[i])
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Family {
+    #[default]
+    Both,
+    V4,
+    V6,
+}
+
+impl Family {
+    pub fn next(self) -> Self {
+        match self {
+            Self::Both => Self::V4,
+            Self::V4 => Self::V6,
+            Self::V6 => Self::Both,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Both => "IPv4 + IPv6",
+            Self::V4 => "IPv4 only",
+            Self::V6 => "IPv6 only",
+        }
+    }
+    fn allows(self, ip: &IpAddr) -> bool {
+        match self {
+            Self::Both => true,
+            Self::V4 => ip.is_ipv4(),
+            Self::V6 => ip.is_ipv6(),
+        }
+    }
+}
+
+/// One line per (protocol, port): every address it is bound to, v4 and v6 together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortRow {
+    pub proto: &'static str,
+    pub port: u16,
+    pub addrs: Vec<IpAddr>,
+    pub process: String,
+}
+
+impl PortRow {
+    pub fn exposed(&self) -> bool {
+        self.addrs.iter().any(|a| a.is_unspecified())
+    }
+    /// "4", "6" or "4 6": which IP versions it answers on.
+    pub fn stack(&self) -> String {
+        let v4 = self.addrs.iter().any(|a| a.is_ipv4());
+        let v6 = self.addrs.iter().any(|a| a.is_ipv6());
+        match (v4, v6) {
+            (true, true) => "4 6",
+            (true, false) => "4",
+            _ => "6",
+        }
+        .to_string()
+    }
+    /// Short human text: wildcards collapse to "all interfaces", the rest are listed.
+    pub fn bound(&self) -> String {
+        let w4 = self.addrs.iter().any(|a| a.is_ipv4() && a.is_unspecified());
+        let w6 = self.addrs.iter().any(|a| a.is_ipv6() && a.is_unspecified());
+        let mut parts: Vec<String> = vec![];
+        match (w4, w6) {
+            (true, true) => parts.push("all interfaces".into()),
+            (true, false) => parts.push("all IPv4".into()),
+            (false, true) => parts.push("all IPv6".into()),
+            _ => {}
+        }
+        for a in &self.addrs {
+            if a.is_unspecified() || (w4 && a.is_ipv4()) || (w6 && a.is_ipv6()) {
+                continue;
+            }
+            parts.push(a.to_string());
+        }
+        parts.join(", ")
+    }
+}
+
+pub fn group_listeners(ls: &[Listener], fam: Family, exposed_only: bool) -> Vec<PortRow> {
+    let mut rows: Vec<PortRow> = vec![];
+    for l in ls {
+        if !fam.allows(&l.addr) {
+            continue;
+        }
+        match rows
+            .iter_mut()
+            .find(|r| r.proto == l.proto && r.port == l.port)
+        {
+            Some(r) => {
+                if !r.addrs.contains(&l.addr) {
+                    r.addrs.push(l.addr);
+                }
+                if r.process.is_empty() {
+                    r.process = l.process.clone();
+                }
+            }
+            None => rows.push(PortRow {
+                proto: l.proto,
+                port: l.port,
+                addrs: vec![l.addr],
+                process: l.process.clone(),
+            }),
+        }
+    }
+    for r in &mut rows {
+        // wildcards first, then v4, then v6, so the label reads naturally
+        r.addrs
+            .sort_by_key(|a| (!a.is_unspecified(), a.is_ipv6(), *a));
+    }
+    if exposed_only {
+        rows.retain(PortRow::exposed);
+    }
+    rows.sort_by_key(|r| (r.port, r.proto));
+    rows
 }

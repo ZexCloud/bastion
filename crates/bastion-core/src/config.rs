@@ -1,5 +1,6 @@
 use crate::girust::GirustConfig;
 use crate::nameserver::NsConfig;
+use crate::ui::UiConfig;
 use crate::{
     dns::DnsConfig,
     l4::L4Config,
@@ -33,6 +34,8 @@ pub struct Config {
     pub nameserver: NsConfig,
     #[serde(default)]
     pub girust: GirustConfig,
+    #[serde(default)]
+    pub ui: UiConfig,
     #[serde(default, rename = "addon")]
     pub addons: Vec<Addon>,
 }

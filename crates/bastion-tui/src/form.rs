@@ -153,7 +153,7 @@ impl Form {
         for (i, fld) in self.fields.iter().enumerate() {
             let focused = i == self.focus;
             let marker = if focused {
-                Span::styled("▌", bold(ACCENT))
+                Span::styled("▌", bold(accent()))
             } else {
                 Span::raw(" ")
             };
@@ -170,16 +170,16 @@ impl Form {
                     Span::styled(
                         v,
                         if focused {
-                            Style::default().fg(ratatui::style::Color::White)
+                            Style::default().fg(strong())
                         } else {
-                            Style::default().fg(TEXT)
+                            Style::default().fg(text())
                         },
                     )
                 }
-                Kind::Choice(_) => Span::styled(format!("‹ {} ›", fld.value), bold(ACCENT2)),
+                Kind::Choice(_) => Span::styled(format!("‹ {} ›", fld.value), bold(accent2())),
                 Kind::Toggle => {
                     if fld.value == "yes" {
-                        Span::styled("[x] yes", bold(GOOD))
+                        Span::styled("[x] yes", bold(good()))
                     } else {
                         Span::styled("[ ] no", dim())
                     }
@@ -189,20 +189,20 @@ impl Form {
                 marker,
                 Span::styled(
                     format!(" {:<14}", fld.label),
-                    if focused { bold(ACCENT) } else { dim() },
+                    if focused { bold(accent()) } else { dim() },
                 ),
                 shown,
             ]);
             let l2 = Line::from(Span::styled(
                 format!("   {}", fld.hint),
-                Style::default().fg(BORDER),
+                Style::default().fg(border()),
             ));
             f.render_widget(Paragraph::new(vec![l1, l2]), chunks[i]);
         }
         let n = self.fields.len();
         if !self.error.is_empty() {
             f.render_widget(
-                Paragraph::new(Span::styled(format!(" ✗ {}", self.error), bold(BAD))),
+                Paragraph::new(Span::styled(format!(" ✗ {}", self.error), bold(bad()))),
                 chunks[n],
             );
         }

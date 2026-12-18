@@ -31,8 +31,8 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         Tabs::new(titles)
             .select(idx)
             .style(dim())
-            .highlight_style(bold(ACCENT).add_modifier(ratatui::style::Modifier::UNDERLINED))
-            .divider(Span::styled("│", Style::default().fg(BORDER))),
+            .highlight_style(bold(accent()).add_modifier(ratatui::style::Modifier::UNDERLINED))
+            .divider(Span::styled("│", Style::default().fg(border()))),
         rows[0],
     );
     match app.tab {
@@ -64,7 +64,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         _ => {}
     }
     match app.tab {
-        NetTab::Overview => {}
+        NetTab::Overview => overview::key(app, k),
         NetTab::Proxy => proxy::key(app, k),
         NetTab::L4 => l4::key(app, k),
         NetTab::Wireguard => wg::key(app, k),
@@ -85,6 +85,8 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::NsZone => ns::submit_zone(app, form),
         FormId::NsRecord(z, r) => ns::submit_record(app, *z, *r, form),
         FormId::NsSettings => ns::submit_settings(app, form),
+        FormId::IfaceFilter => overview::submit_filter(app, form),
+        FormId::ThemeColors => submit_theme_colors(app, form),
         FormId::GitSettings => crate::git::submit_settings(app, form),
         FormId::GitSetup => crate::git::submit_setup(app, form),
         FormId::GitPromote => crate::git::submit_promote(app, form),
@@ -217,13 +219,13 @@ pub fn svc_card(app: &App, svc: Service, extra: Vec<Span<'static>>) -> Paragraph
     let st = svc.status(&app.home);
     let (pill_s, detail) = match st {
         Status::Running(pid) => (
-            pill("● running", GOOD),
+            pill("● running", good()),
             format!(
                 "  pid {pid} · up {}",
                 svc.uptime(&app.home).map(dur).unwrap_or_default()
             ),
         ),
-        Status::Stopped => (pill("○ stopped", BAD), String::new()),
+        Status::Stopped => (pill("○ stopped", bad()), String::new()),
     };
     let bin = match svc.binary(&app.home) {
         Some(p) => Span::styled(
@@ -235,13 +237,13 @@ pub fn svc_card(app: &App, svc: Service, extra: Vec<Span<'static>>) -> Paragraph
         ),
         None => Span::styled(
             "not installed: i = download release · I = build from source",
-            bold(WARN),
+            bold(warn()),
         ),
     };
     let mut l1 = vec![
         Span::raw(" "),
         pill_s,
-        Span::styled(detail, Style::default().fg(TEXT)),
+        Span::styled(detail, Style::default().fg(text())),
     ];
     l1.extend(extra);
     let l2 = Line::from(vec![Span::styled(" binary  ", dim()), bin]);
@@ -273,11 +275,11 @@ pub fn log_panel(app: &App, svc: Service, r: Rect, f: &mut Frame) {
             .into_iter()
             .map(|l| {
                 let c = if l.contains("ERROR") || l.contains("error") {
-                    BAD
+                    bad()
                 } else if l.contains("WARN") {
-                    WARN
+                    warn()
                 } else {
-                    DIM
+                    dim_c()
                 };
                 Line::from(Span::styled(format!(" {l}"), Style::default().fg(c)))
             })
@@ -299,4 +301,63 @@ pub fn csv(s: &str) -> Vec<String> {
 
 pub fn need(cond: bool, msg: &str) -> Result<()> {
     if cond { Ok(()) } else { bail!("{msg}") }
+}
+
+const CUSTOM: [&str; 9] = [
+    "accent", "accent2", "good", "warn", "bad", "text", "dim", "bg", "panel",
+];
+
+/// The "custom colours" form: pick a base theme and change single colours (hex like #66d9e8).
+pub fn open_theme_colors(app: &mut App) {
+    let base = if crate::theme::preset(&app.cfg.ui.theme).is_some() {
+        app.cfg.ui.theme.clone()
+    } else {
+        "dark".into()
+    };
+    let names: Vec<&str> = crate::theme::PRESETS.iter().map(|(n, _)| *n).collect();
+    let pal = crate::theme::current();
+    let mut fields = vec![crate::form::Field::choice(
+        "Base theme",
+        &names,
+        &base,
+        "start from this preset; the colours below are changes on top of it",
+    )];
+    for n in CUSTOM {
+        let v = app
+            .cfg
+            .ui
+            .colors
+            .get(n)
+            .cloned()
+            .unwrap_or_else(|| pal.get(n).map(crate::theme::to_hex).unwrap_or_default());
+        fields.push(crate::form::Field::text(
+            n,
+            v,
+            "hex like #66d9e8, or 'reset' for the terminal's own colour",
+        ));
+    }
+    app.modal = Modal::Form(FormId::ThemeColors, Form::new("Custom colours", fields));
+}
+
+fn submit_theme_colors(app: &mut App, f: &mut Form) -> Result<()> {
+    let base = f.get(0).to_string();
+    let Some(basepal) = crate::theme::preset(&base) else {
+        bail!("unknown base theme");
+    };
+    let mut colors = std::collections::BTreeMap::new();
+    for (i, n) in CUSTOM.iter().enumerate() {
+        let v = f.get(i + 1);
+        let Some(c) = crate::theme::parse_hex(v) else {
+            bail!("{n}: '{v}' is not a colour (use #rrggbb)");
+        };
+        if basepal.get(n) != Some(c) {
+            colors.insert(n.to_string(), crate::theme::to_hex(c));
+        }
+    }
+    app.cfg.ui.theme = base;
+    app.cfg.ui.colors = colors;
+    let _ = crate::theme::apply(&app.cfg.ui.theme, &app.cfg.ui.colors);
+    app.save();
+    app.say("colours saved", true);
+    Ok(())
 }

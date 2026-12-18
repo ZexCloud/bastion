@@ -17,7 +17,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         .iter()
         .map(|s| {
             Line::from(vec![
-                Span::styled(" ● ", Style::default().fg(GOOD)),
+                Span::styled(" ● ", Style::default().fg(good())),
                 Span::raw(s.clone()),
             ])
         })
@@ -42,7 +42,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         .iter()
         .map(|s| {
             Line::from(vec![
-                Span::styled(" ◆ ", Style::default().fg(ACCENT)),
+                Span::styled(" ◆ ", Style::default().fg(accent())),
                 Span::raw(s.clone()),
             ])
         })
@@ -56,9 +56,9 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     l.push(Line::from(vec![
         Span::styled(" DNS-over-TLS ", dim()),
         if c.dot {
-            pill("on", GOOD)
+            pill("on", good())
         } else {
-            pill("off", DIM)
+            pill("off", dim_c())
         },
         Span::styled("  (t toggles; systemd-resolved only)", dim()),
     ]));
@@ -76,9 +76,9 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         .map(|p| {
             let on = c.preset == p.name;
             Row::new(vec![
-                Cell::from(if on { "✓" } else { " " }).style(bold(GOOD)),
-                Cell::from(p.name).style(bold(TEXT)),
-                Cell::from(p.servers.join("  ")).style(Style::default().fg(ACCENT)),
+                Cell::from(if on { "✓" } else { " " }).style(bold(good())),
+                Cell::from(p.name).style(bold(text())),
+                Cell::from(p.servers.join("  ")).style(Style::default().fg(accent())),
                 Cell::from(p.note).style(dim()),
             ])
         })
@@ -104,7 +104,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     );
 
     f.render_widget(Paragraph::new(vec![
-        Line::from(Span::styled(" Name server (authoritative + recursive) is the next goal here.", bold(TEXT))),
+        Line::from(Span::styled(" Name server (authoritative + recursive) is the next goal here.", bold(text()))),
         Line::from(Span::styled(" Plan: hickory-dns, pure Rust. Zones, records, DNSSEC, and per-client resolver rules, edited from this screen.", dim())),
     ]).block(panel("Be a DNS server  ○ planned", false)), rows[2]);
 }

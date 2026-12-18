@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod dns;
+pub mod filter;
 pub mod girust;
 pub mod install;
 pub mod l4;
@@ -14,6 +15,8 @@ pub mod netinfo;
 pub mod paths;
 pub mod proxy;
 pub mod service;
+pub mod tunnels;
+pub mod ui;
 pub mod wg;
 
 pub use config::Config;

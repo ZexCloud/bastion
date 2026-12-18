@@ -191,7 +191,11 @@ fn run_tui(home: Home, cfg: Config) -> Result<()> {
         ratatui::restore();
         hook(i);
     }));
+    let theme_err = theme::apply(&cfg.ui.theme, &cfg.ui.colors).err();
     let mut app = app::App::new(home, cfg);
+    if let Some(e) = theme_err {
+        app.say(e, false);
+    }
     let res = (|| -> Result<()> {
         while !app.quit {
             app.tick();

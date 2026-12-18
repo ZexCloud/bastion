@@ -109,6 +109,8 @@ pub enum FormId {
     GitSettings,
     GitSetup,
     GitPromote,
+    IfaceFilter,
+    ThemeColors,
 }
 
 #[derive(Clone)]
@@ -123,6 +125,8 @@ pub enum Action {
 
 pub enum Modal {
     None,
+    /// The theme picker: moving the selection previews the theme, Enter keeps it, Esc reverts.
+    Themes(usize),
     Form(FormId, Form),
     Confirm(String, Action),
     Text {
@@ -159,6 +163,10 @@ pub struct App {
     /// girust's answer to "do you still need first-run setup?", refreshed while the Git goal is open
     pub git_inst: Option<bastion_core::girust::Instance>,
     pub git_polled: Instant,
+    pub iface_grep: bastion_core::filter::Grep,
+    pub tunnels: Vec<bastion_core::tunnels::Tunnel>,
+    pub tunnels_polled: Instant,
+    pub sel_tunnel: usize,
     // live data
     pub ifaces: Vec<netinfo::Iface>,
     pub rates: HashMap<String, (u64, u64)>,
@@ -184,6 +192,7 @@ impl App {
             s.select(Some(0));
             s
         };
+        let grep = bastion_core::filter::compile(&cfg.ui.interfaces.grep).unwrap_or_default();
         let mut a = App {
             terms: Terminals::default(),
             home,
@@ -203,6 +212,10 @@ impl App {
             sel_zone: sel(),
             sel_rec: sel(),
             git_inst: None,
+            iface_grep: grep,
+            tunnels: vec![],
+            tunnels_polled: Instant::now() - std::time::Duration::from_secs(60),
+            sel_tunnel: 0,
             git_polled: Instant::now() - std::time::Duration::from_secs(60),
             ifaces: vec![],
             rates: HashMap::new(),
@@ -308,6 +321,21 @@ impl App {
                 self.wg_stats.insert(n, st);
             }
         }
+        if self.module == Module::Networking
+            && self.tab == NetTab::Wireguard
+            && self.tunnels_polled.elapsed().as_secs() >= 5
+        {
+            let managed: Vec<String> = self
+                .cfg
+                .wireguard
+                .interfaces
+                .iter()
+                .map(|i| i.name.clone())
+                .collect();
+            self.tunnels = bastion_core::tunnels::detect(&self.ifaces, &managed);
+            self.sel_tunnel = self.sel_tunnel.min(self.tunnels.len().saturating_sub(1));
+            self.tunnels_polled = Instant::now();
+        }
         if self.module == Module::Git
             && matches!(
                 bastion_core::service::Service::Girust.status(&self.home),
@@ -333,6 +361,12 @@ impl App {
         if k.kind == KeyEventKind::Release {
             return;
         }
+        // some terminals report Shift+Tab as Tab+SHIFT instead of BackTab
+        let k = if k.code == KeyCode::Tab && k.modifiers.contains(KeyModifiers::SHIFT) {
+            KeyEvent::new(KeyCode::BackTab, k.modifiers)
+        } else {
+            k
+        };
         // modal first
         match std::mem::replace(&mut self.modal, Modal::None) {
             Modal::None => {}
@@ -348,6 +382,10 @@ impl App {
                         }
                     },
                 }
+                return;
+            }
+            Modal::Themes(sel) => {
+                self.theme_key(k, sel);
                 return;
             }
             Modal::Confirm(t, a) => {
@@ -413,6 +451,14 @@ impl App {
                 self.quit = true;
                 return;
             }
+            KeyCode::Char('T') => {
+                let cur = crate::theme::PRESETS
+                    .iter()
+                    .position(|(n, _)| *n == self.cfg.ui.theme)
+                    .unwrap_or(0);
+                self.modal = Modal::Themes(cur);
+                return;
+            }
             KeyCode::Tab => {
                 self.cycle(1);
                 return;
@@ -427,6 +473,39 @@ impl App {
             Module::Networking => net::key(self, k),
             Module::Git => crate::git::key(self, k),
             _ => {}
+        }
+    }
+
+    fn theme_key(&mut self, k: KeyEvent, sel: usize) {
+        use crate::theme::{self, PRESETS};
+        let n = PRESETS.len() + 1; // + "custom colours"
+        let revert = |s: &mut Self| {
+            let _ = theme::apply(&s.cfg.ui.theme, &s.cfg.ui.colors);
+        };
+        let preview = |s: &mut Self, i: usize| {
+            if let Some((name, _)) = PRESETS.get(i) {
+                let _ = theme::apply(name, &Default::default());
+            }
+            s.modal = Modal::Themes(i);
+        };
+        match k.code {
+            KeyCode::Down | KeyCode::Char('j') | KeyCode::Tab => preview(self, (sel + 1) % n),
+            KeyCode::Up | KeyCode::Char('k') | KeyCode::BackTab => preview(self, (sel + n - 1) % n),
+            KeyCode::Esc | KeyCode::Char('q') => revert(self),
+            KeyCode::Enter => match PRESETS.get(sel) {
+                Some((name, _)) => {
+                    self.cfg.ui.theme = (*name).into();
+                    self.cfg.ui.colors.clear();
+                    revert(self);
+                    self.save();
+                    self.say(format!("theme: {name}"), true);
+                }
+                None => {
+                    revert(self);
+                    net::open_theme_colors(self);
+                }
+            },
+            _ => self.modal = Modal::Themes(sel),
         }
     }
 
@@ -471,6 +550,49 @@ impl App {
         self.footer(f, rows[2]);
         match &self.modal {
             Modal::None => {}
+            Modal::Themes(sel) => {
+                use crate::theme::PRESETS;
+                let h = (PRESETS.len() as u16 + 6).min(area.height);
+                let w = 74.min(area.width);
+                let r = Rect {
+                    x: area.x + (area.width - w) / 2,
+                    y: area.y + (area.height - h) / 2,
+                    width: w,
+                    height: h,
+                };
+                f.render_widget(Clear, r);
+                let mut lines: Vec<Line> = PRESETS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (n, d))| {
+                        let on = i == *sel;
+                        Line::from(vec![
+                            Span::styled(if on { " ▌ " } else { "   " }, bold(accent())),
+                            Span::styled(
+                                format!("{n:<17}"),
+                                if on { selected() } else { bold(text()) },
+                            ),
+                            Span::styled((*d).to_string(), dim()),
+                        ])
+                    })
+                    .collect();
+                let on = *sel >= PRESETS.len();
+                lines.push(Line::from(vec![
+                    Span::styled(if on { " ▌ " } else { "   " }, bold(accent())),
+                    Span::styled(
+                        "custom colours…   ",
+                        if on { selected() } else { bold(text()) },
+                    ),
+                    Span::styled("edit single colours on top of the current theme", dim()),
+                ]));
+                lines.push(Line::raw(""));
+                lines.push(hints(&[
+                    ("↑/↓ Tab", "preview"),
+                    ("Enter", "keep"),
+                    ("Esc", "cancel"),
+                ]));
+                f.render_widget(Paragraph::new(lines).block(panel("Theme", true)), r);
+            }
             Modal::Form(_, form) => form.render(f, area),
             Modal::Confirm(t, _) => {
                 let w = (t.chars().count() as u16 + 8).clamp(30, area.width);
@@ -484,7 +606,7 @@ impl App {
                 f.render_widget(
                     Paragraph::new(vec![
                         Line::raw(""),
-                        Line::from(Span::styled(t.clone(), bold(WARN))).centered(),
+                        Line::from(Span::styled(t.clone(), bold(warn()))).centered(),
                         hints(&[("y", "yes"), ("n", "no")]).centered(),
                     ])
                     .block(panel("Confirm", true)),
@@ -535,13 +657,19 @@ impl App {
             .map(|s| dur(s as u64))
             .unwrap_or_default();
         let left = Line::from(vec![
-            Span::styled(" ◆ BASTION ", bold(ACCENT)),
-            Span::styled(format!("{}", host.trim()), bold(TEXT)),
+            Span::styled(" ◆ BASTION ", bold(accent())),
+            Span::styled(format!("{}", host.trim()), bold(text())),
         ]);
-        f.render_widget(Paragraph::new(left).style(Style::default().bg(PANEL)), r);
+        f.render_widget(
+            Paragraph::new(left).style(Style::default().bg(panel_bg())),
+            r,
+        );
         let right = Line::from(vec![Span::styled(format!("load {load}   up {up} "), dim())])
             .right_aligned();
-        f.render_widget(Paragraph::new(right).style(Style::default().bg(PANEL)), r);
+        f.render_widget(
+            Paragraph::new(right).style(Style::default().bg(panel_bg())),
+            r,
+        );
     }
 
     fn sidebar(&self, f: &mut Frame, r: Rect) {
@@ -553,14 +681,14 @@ impl App {
                 let style = if on {
                     selected()
                 } else if m.ready() {
-                    Style::default().fg(TEXT)
+                    Style::default().fg(text())
                 } else {
                     dim()
                 };
                 let tag = if m.ready() {
                     Span::raw("")
                 } else {
-                    Span::styled(" soon", Style::default().fg(BORDER))
+                    Span::styled(" soon", Style::default().fg(border()))
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(format!(" F{} ", i + 1), dim()),
@@ -576,7 +704,7 @@ impl App {
 
     fn footer(&self, f: &mut Frame, r: Rect) {
         let line = if let Some(b) = &self.busy {
-            Line::from(Span::styled(format!(" ⏳ {b}…"), bold(WARN)))
+            Line::from(Span::styled(format!(" ⏳ {b}…"), bold(warn())))
         } else if let Some(m) = &self.msg {
             Line::from(Span::styled(
                 format!(
@@ -584,7 +712,7 @@ impl App {
                     if m.good { "✓" } else { "✗" },
                     m.text.lines().next().unwrap_or("")
                 ),
-                bold(if m.good { GOOD } else { BAD }),
+                bold(if m.good { good() } else { bad() }),
             ))
         } else {
             if self.module == Module::Terminal {
@@ -593,11 +721,11 @@ impl App {
                         ("F1-F6", "leave terminal (sessions keep running)"),
                         ("Alt+←/→", "switch tab"),
                     ]))
-                    .style(Style::default().bg(PANEL)),
+                    .style(Style::default().bg(panel_bg())),
                     r,
                 );
             }
-            let mut h = vec![("F1-F6", "goals"), ("Tab", "next goal")];
+            let mut h = vec![("F1-F6", "goals"), ("Tab/⇧Tab", "goal"), ("T", "theme")];
             if self.module == Module::Networking {
                 h.push(("←/→", "section"));
                 h.push(("↑/↓", "select"));
@@ -609,7 +737,10 @@ impl App {
             h.push(("q", "quit (services keep running)"));
             hints(&h)
         };
-        f.render_widget(Paragraph::new(line).style(Style::default().bg(PANEL)), r);
+        f.render_widget(
+            Paragraph::new(line).style(Style::default().bg(panel_bg())),
+            r,
+        );
     }
 }
 
@@ -653,12 +784,15 @@ fn planned(f: &mut Frame, r: Rect, m: Module) {
         Line::raw(""),
         Line::from(Span::styled(
             format!("  {}  {}", m.icon(), m.title()),
-            bold(ACCENT),
+            bold(accent()),
         )),
-        Line::from(Span::styled(format!("  {what}"), Style::default().fg(TEXT))),
+        Line::from(Span::styled(
+            format!("  {what}"),
+            Style::default().fg(text()),
+        )),
         Line::raw(""),
     ];
-    lines.push(Line::from(Span::styled("  Planned", bold(ACCENT2))));
+    lines.push(Line::from(Span::styled("  Planned", bold(accent2()))));
     for b in bullets {
         lines.push(Line::from(vec![
             Span::styled("   ○ ", dim()),

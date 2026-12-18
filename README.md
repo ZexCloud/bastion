@@ -87,3 +87,10 @@ MIT for now.
 ## Install names (Arch scheme)
 
 Every service can be installed two ways: `NAME` downloads the newest release from GitHub, `NAME-git` builds the default branch from source (`rpxy-git`, `rpxy-l4-git`, `hickory-dns-git`, `girust-git`). In the dashboard press `i` for the release and `I` for the git build. Third-party daemons use stable releases only; girust also takes pre-releases while it has no stable one. hickory-dns publishes no binaries, so its "release" is the crates.io version, built here.
+
+## Look and feel
+
+* **Themes** (`T`): dark, light, dark/light colour-blind (blue/orange instead of green/red), dark/light ANSI (your terminal's own colours), nord, dracula, gruvbox, tokyo-night, catppuccin, mono. Moving the selection previews it live; "custom colours" changes single colours on top of a preset. Stored in `[ui]` / `[ui.colors]` in bastion.toml.
+* **Interface filter** (`f` on the Overview): hide lo / bridges (br-*, docker0, virbr*) / veth / down interfaces, plus a `grep` over `ip -br a` style lines, e.g. `172\.` (only 172.x) or `-v ^br- | grep -v veth`. Flags: -v -i -w -F -E -e. The traffic graphs follow the filter.
+* **Listening ports** show one line per port with v4 and v6 (and link-local) together; `v` cycles IPv4+IPv6 / IPv4 only / IPv6 only, `e` shows only ports reachable from outside.
+* **Other VPNs** on the WireGuard tab: Tailscale, NetBird, ZeroTier, Nebula, Mullvad, NordVPN, WARP and any other wg interface are detected (read-only); `x` shows the vendor's own status output.

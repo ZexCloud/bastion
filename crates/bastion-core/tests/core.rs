@@ -264,3 +264,115 @@ fn program_names_inside_release_archives() {
     assert!(!is_program("rpxy-x86_64-unknown-linux-musl.sha256", "rpxy"));
     assert!(!is_program("README.md", "rpxy"));
 }
+
+fn iface(name: &str, state: &str, addrs: &[&str]) -> bastion_core::netinfo::Iface {
+    bastion_core::netinfo::Iface {
+        name: name.into(),
+        up: state != "down",
+        state: state.into(),
+        mac: String::new(),
+        mtu: 1500,
+        addrs: addrs.iter().map(|s| s.to_string()).collect(),
+        rx: 0,
+        tx: 0,
+    }
+}
+
+#[test]
+fn interface_filters_work_like_grep_on_ip_br_a() {
+    use bastion_core::{
+        filter::{compile, ip_br_line, visible},
+        ui::IfaceView,
+    };
+    let all = [
+        iface("lo", "unknown", &["127.0.0.1/8", "::1/128"]),
+        iface("eth0", "up", &["192.168.1.5/24", "fe80::1/64"]),
+        iface("br-1a2b3c", "up", &["172.18.0.1/16"]),
+        iface("docker0", "down", &["172.17.0.1/16"]),
+        iface("veth9f", "up", &[]),
+        iface("wt0", "unknown", &["100.64.0.2/16"]),
+    ];
+    let names = |spec: &str, v: &IfaceView| -> Vec<String> {
+        let g = compile(spec).unwrap();
+        all.iter()
+            .filter(|i| visible(i, v, &g))
+            .map(|i| i.name.clone())
+            .collect()
+    };
+    let none = IfaceView::default();
+    assert_eq!(names("", &none).len(), 6);
+    // only the 172.x.x.x ones
+    assert_eq!(names(r"172\.", &none), ["br-1a2b3c", "docker0"]);
+    // hide br- and veth with real grep syntax
+    assert_eq!(
+        names("grep -v '^br-' | grep -v veth", &none),
+        ["lo", "eth0", "docker0", "wt0"]
+    );
+    // bare alternation is still a regex
+    assert_eq!(names("^eth|^wt", &none), ["eth0", "wt0"]);
+    assert_eq!(names("-vi DOWN", &none).len(), 5);
+    assert_eq!(names("-F 172.17", &none), ["docker0"]);
+    // presets
+    let v = IfaceView {
+        hide_bridges: true,
+        hide_veth: true,
+        hide_loopback: true,
+        ..none.clone()
+    };
+    assert_eq!(names("", &v), ["eth0", "wt0"]);
+    assert!(compile("grep").is_err() && compile("(").is_err() && compile("-z x").is_err());
+    assert!(ip_br_line(&all[1]).starts_with("eth0"));
+    assert!(ip_br_line(&all[1]).contains("UP"));
+}
+
+#[test]
+fn listening_ports_merge_v4_v6_and_link_local_on_one_line() {
+    use bastion_core::netinfo::{Family, Listener, group_listeners};
+    let l = |proto, addr: &str, port, p: &str| Listener {
+        proto,
+        addr: addr.parse().unwrap(),
+        port,
+        process: p.into(),
+    };
+    let ls = vec![
+        l("tcp", "0.0.0.0", 22, "sshd"),
+        l("tcp", "::", 22, ""),
+        l("tcp", "127.0.0.1", 631, "cupsd"),
+        l("tcp", "::1", 631, ""),
+        l("udp", "fe80::1", 546, "dhcpcd"),
+        l("udp", "192.168.1.5", 546, ""),
+    ];
+    let both = group_listeners(&ls, Family::Both, false);
+    assert_eq!(both.len(), 3);
+    assert_eq!(
+        (
+            both[0].port,
+            both[0].bound().as_str(),
+            both[0].stack().as_str()
+        ),
+        (22, "all interfaces", "4 6")
+    );
+    assert_eq!(both[0].process, "sshd");
+    assert!(both[0].exposed());
+    assert_eq!(both[1].bound(), "192.168.1.5, fe80::1");
+    assert_eq!(both[2].bound(), "127.0.0.1, ::1");
+    assert!(!both[2].exposed());
+    let v4 = group_listeners(&ls, Family::V4, false);
+    assert_eq!(v4[0].bound(), "all IPv4");
+    assert_eq!(v4[2].bound(), "127.0.0.1");
+    let v6 = group_listeners(&ls, Family::V6, true);
+    assert_eq!(v6.len(), 1);
+    assert_eq!(v6[0].bound(), "all IPv6");
+}
+
+#[test]
+fn ui_config_roundtrips_with_defaults() {
+    let cfg: bastion_core::Config = toml::from_str("").unwrap();
+    assert_eq!(cfg.ui.theme, "dark");
+    let cfg: bastion_core::Config =
+        toml::from_str("[ui]\ntheme=\"light\"\n[ui.interfaces]\nhide_veth=true\ngrep=\"172\"\n[ui.ports]\nfamily=\"v4\"\n").unwrap();
+    assert!(cfg.ui.interfaces.hide_veth);
+    assert_eq!(cfg.ui.ports.family, bastion_core::netinfo::Family::V4);
+    let back = toml::to_string_pretty(&cfg).unwrap();
+    assert!(back.contains("family = \"v4\""));
+}

@@ -52,7 +52,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             Span::styled(v, Style::default().fg(c)),
         ])
     };
-    l.push(kv("address", g.public_url(&app.cfg), ACCENT));
+    l.push(kv("address", g.public_url(&app.cfg), accent()));
     l.push(kv(
         "sign-up",
         format!(
@@ -64,12 +64,12 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 ""
             }
         ),
-        TEXT,
+        text(),
     ));
     l.push(kv(
         "data",
         g.data_path(&app.home).display().to_string(),
-        DIM,
+        dim_c(),
     ));
     if !g.domain.is_empty() {
         let proxied = app
@@ -88,7 +88,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             } else {
                 "not set up".into()
             },
-            TEXT,
+            text(),
         ));
     }
     l.push(Line::raw(""));
@@ -99,13 +99,13 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 "Press i to download the newest release,",
                 "or I to build it from source (needs cargo; npm adds the web interface).",
             ],
-            WARN,
+            warn(),
         )
     } else if !running {
         (
             "Stopped",
             vec!["Press c to review the settings, then s to start it."],
-            DIM,
+            dim_c(),
         )
     } else {
         match app.git_inst {
@@ -116,7 +116,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                     "or open the address above in a browser: its setup page asks for the admin",
                     "token, which is the file .admin_token inside the data directory.",
                 ],
-                WARN,
+                warn(),
             ),
             Some(_) => (
                 "Ready",
@@ -124,16 +124,16 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                     "Sign in at the address above.",
                     "u lists accounts · P makes one an administrator · b backs everything up.",
                 ],
-                GOOD,
+                good(),
             ),
-            None => ("Starting…", vec!["Waiting for girust to answer."], DIM),
+            None => ("Starting…", vec!["Waiting for girust to answer."], dim_c()),
         }
     };
     l.push(Line::from(Span::styled(format!("  {headline}"), bold(c))));
     for t in hints_txt {
         l.push(Line::from(Span::styled(
             format!("  {t}"),
-            Style::default().fg(TEXT),
+            Style::default().fg(text()),
         )));
     }
     l.push(Line::raw(""));

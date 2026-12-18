@@ -32,7 +32,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         .map(|(i, z)| {
             let on = Some(i) == app.sel_zone.selected();
             ListItem::new(Line::from(vec![
-                Span::styled(format!(" {} ", z.name), bold(TEXT)),
+                Span::styled(format!(" {} ", z.name), bold(text())),
                 Span::styled(format!("{}", z.records.len()), dim()),
             ]))
             .style(if on { selected() } else { Style::default() })
@@ -49,7 +49,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 Line::raw(""),
                 Line::from(Span::styled(
                     "  Not serving any domain yet. Press n to add a zone.",
-                    bold(TEXT),
+                    bold(text()),
                 )),
                 Line::from(Span::styled(
                     "  Bastion writes the zone file, bumps the serial on every change and restarts the server for you.",
@@ -67,9 +67,9 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 .iter()
                 .map(|r| {
                     Row::new(vec![
-                        Cell::from(r.name.clone()).style(bold(TEXT)),
-                        Cell::from(r.rtype.as_str()).style(Style::default().fg(ACCENT2)),
-                        Cell::from(r.value.clone()).style(Style::default().fg(ACCENT)),
+                        Cell::from(r.name.clone()).style(bold(text())),
+                        Cell::from(r.rtype.as_str()).style(Style::default().fg(accent2())),
+                        Cell::from(r.value.clone()).style(Style::default().fg(accent())),
                         Cell::from(if r.ttl == 0 { "default".to_string() } else { r.ttl.to_string() }).style(dim()),
                     ])
                 })
