@@ -17,7 +17,9 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         .map(|i| app.cfg.wireguard.interfaces[i].peers.len())
         .unwrap_or(0)
         .clamp(1, 8) as u16;
-    let want = if cur(app).is_none() { 6 } else { 7 + 3 + peers }.max(app.cfg.wireguard.interfaces.len() as u16 + 2).max(6);
+    let want = if cur(app).is_none() { 6 } else { 7 + 3 + peers }
+        .max(app.cfg.wireguard.interfaces.len() as u16 + 2)
+        .max(6);
     let rows = Layout::vertical([
         Constraint::Length(want.min(r.height.saturating_sub(h))),
         Constraint::Length(h),
