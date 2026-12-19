@@ -432,3 +432,141 @@ fn ipv6_network_math() {
     assert_eq!(network_of(ip, 64), "2a02:12ab:34c:ef::/64");
     assert_eq!(network_of(ip, 56), "2a02:12ab:34c::/56");
 }
+
+#[test]
+fn csr_is_valid_pkcs10_signed_with_the_cert_key() {
+    use bastion_core::acme::csr_der;
+    use p256::ecdsa::{Signature, SigningKey, signature::Verifier};
+    use x509_cert::{
+        der::{Decode, Encode},
+        request::CertReq,
+    };
+    let key = SigningKey::random(&mut rand_core::OsRng);
+    let names = vec!["example.org".to_string(), "*.example.org".to_string()];
+    let der = csr_der(&key, &names).unwrap();
+    let req = CertReq::from_der(&der).expect("parses as a certification request");
+    let info = req.info.to_der().unwrap();
+    let sig = Signature::from_der(req.signature.raw_bytes()).unwrap();
+    key.verifying_key()
+        .verify(&info, &sig)
+        .expect("signature verifies");
+    let s = String::from_utf8_lossy(&der).into_owned();
+    assert!(s.contains("example.org") && s.contains("*.example.org"));
+    assert_eq!(req.info.attributes.len(), 1); // the SAN extension request
+}
+
+#[test]
+fn certificate_entries_validate_cover_and_schedule() {
+    use bastion_core::{Home, acme::CertEntry};
+    let mk = |domains: &[&str]| CertEntry {
+        name: "main".into(),
+        domains: domains.iter().map(|s| s.to_string()).collect(),
+        ca: "letsencrypt".into(),
+        directory: String::new(),
+        ca_file: String::new(),
+        eab_kid: String::new(),
+        eab_hmac_key: String::new(),
+        email: "me@example.org".into(),
+        account: "home".into(),
+        propagation_secs: 30,
+        enabled: true,
+    };
+    let e = mk(&["example.org", "*.example.org"]);
+    assert!(e.validate().is_ok());
+    assert!(e.covers("example.org") && e.covers("www.example.org") && e.covers("EXAMPLE.org"));
+    assert!(
+        !e.covers("a.b.example.org"),
+        "a wildcard covers one label only"
+    );
+    assert!(!e.covers("example.com"));
+    assert!(mk(&["a.*.example.org"]).validate().is_err());
+    assert!(mk(&["localhost"]).validate().is_err());
+    assert!(mk(&[]).validate().is_err());
+    let mut bad = mk(&["example.org"]);
+    bad.ca = "custom".into();
+    assert!(bad.validate().is_err(), "custom CA needs a directory");
+    // nothing issued yet: due now
+    let h = Home {
+        root: std::env::temp_dir().join("bst-acme-test-none"),
+    };
+    assert!(bastion_core::acme::due(&h, &e, 1_000_000));
+}
+
+#[test]
+fn managed_cert_renders_file_paths_in_rpxy_config() {
+    use bastion_core::proxy::{App, ProxyConfig, Tls, Upstream};
+    let h = bastion_core::Home {
+        root: "/x/home".into(),
+    };
+    let mut p = ProxyConfig::default();
+    p.apps.push(App {
+        name: "blog".into(),
+        server_name: "blog.example.org".into(),
+        upstreams: vec![Upstream {
+            location: "127.0.0.1:3000".into(),
+            tls: false,
+        }],
+        tls: Tls::Managed {
+            cert: "main".into(),
+        },
+        load_balance: Default::default(),
+        https_redirection: true,
+    });
+    let out = p.render(&h);
+    assert!(
+        out.contains("/x/home/acme/certs/main/fullchain.pem"),
+        "{out}"
+    );
+    assert!(out.contains("/x/home/acme/certs/main/privkey.pem"));
+    assert!(!out.contains("acme = true"));
+    assert!(!out.contains("[experimental.acme]"));
+}
+
+#[test]
+fn renewal_window_is_a_third_of_short_lifetimes() {
+    use bastion_core::acme::{CertEntry, Meta, due};
+    let dir = std::env::temp_dir().join(format!("bst-due-{}", std::process::id()));
+    let h = bastion_core::Home { root: dir.clone() };
+    let e = CertEntry {
+        name: "m".into(),
+        domains: vec!["example.org".into()],
+        ca: "letsencrypt".into(),
+        directory: String::new(),
+        ca_file: String::new(),
+        eab_kid: String::new(),
+        eab_hmac_key: String::new(),
+        email: "a@b.c".into(),
+        account: "x".into(),
+        propagation_secs: 1,
+        enabled: true,
+    };
+    std::fs::create_dir_all(e.dir(&h)).unwrap();
+    std::fs::write(e.cert_path(&h), "x").unwrap();
+    std::fs::write(e.key_path(&h), "x").unwrap();
+    let day = 86400u64;
+    let write = |issued: u64, not_after: u64| {
+        let m = Meta {
+            ok: true,
+            tried: issued,
+            issued,
+            not_after,
+            message: "issued".into(),
+            domains: e.domains.clone(),
+            ca: e.ca.clone(),
+            failures: 0,
+        };
+        std::fs::write(
+            e.dir(&h).join("meta.json"),
+            serde_json::to_string(&m).unwrap(),
+        )
+        .unwrap();
+    };
+    let t0 = 1_000_000_000u64;
+    write(t0, t0 + 90 * day);
+    assert!(!due(&h, &e, t0 + 10 * day));
+    assert!(due(&h, &e, t0 + 61 * day));
+    write(t0, t0 + 6 * day); // 6-day certificate: renew after day 4, not immediately
+    assert!(!due(&h, &e, t0 + 3 * day));
+    assert!(due(&h, &e, t0 + 5 * day));
+    let _ = std::fs::remove_dir_all(dir);
+}

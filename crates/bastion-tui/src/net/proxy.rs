@@ -154,11 +154,13 @@ fn open_app_form(app: &mut App, idx: Option<usize>) {
     let a = idx.map(|i| app.cfg.proxy.apps[i].clone());
     let (cert, keyp) = match a.as_ref().map(|a| &a.tls) {
         Some(Tls::Files { cert, key }) => (cert.clone(), key.clone()),
+        Some(Tls::Managed { cert }) => (cert.clone(), String::new()),
         _ => (String::new(), String::new()),
     };
     let tls = match a.as_ref().map(|a| &a.tls) {
         Some(Tls::Off) => "off",
         Some(Tls::Files { .. }) => "own cert",
+        Some(Tls::Managed { .. }) => "managed cert",
         _ => "acme",
     };
     app.modal = Modal::Form(
@@ -203,11 +205,15 @@ fn open_app_form(app: &mut App, idx: Option<usize>) {
                 ),
                 Field::choice(
                     "HTTPS",
-                    &["acme", "own cert", "off"],
+                    &["acme", "managed cert", "own cert", "off"],
                     tls,
-                    "acme = free Let's Encrypt certificate, automatic",
+                    "acme = rpxy's own Let's Encrypt (needs inbound 443) · managed cert = from the Certificates tab (DNS challenge, wildcards, works behind CG-NAT)",
                 ),
-                Field::text("Cert file", cert, "only for 'own cert'"),
+                Field::text(
+                    "Cert file",
+                    cert,
+                    "own cert: file path · managed cert: certificate name",
+                ),
                 Field::text("Key file", keyp, "only for 'own cert'"),
                 Field::toggle(
                     "Redirect",
@@ -230,6 +236,25 @@ pub fn submit_app(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()>
         .unwrap_or_default();
     let tls = match f.get(4) {
         "off" => Tls::Off,
+        "managed cert" => {
+            let n = f.get(5).trim().to_string();
+            let Some(c) = app.cfg.certs.iter().find(|c| c.name == n) else {
+                let have: Vec<_> = app.cfg.certs.iter().map(|c| c.name.as_str()).collect();
+                bail!(
+                    "put the certificate name in 'Cert file' (known: {})",
+                    if have.is_empty() {
+                        "none yet, add one on the Certificates tab".into()
+                    } else {
+                        have.join(", ")
+                    }
+                );
+            };
+            need(
+                c.covers(f.get(1)),
+                "that certificate does not cover this domain",
+            )?;
+            Tls::Managed { cert: n }
+        }
         "own cert" => {
             need(
                 !f.get(5).is_empty() && !f.get(6).is_empty(),

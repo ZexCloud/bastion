@@ -1,3 +1,4 @@
+mod certs;
 mod ddns;
 mod dns;
 mod l4;
@@ -44,6 +45,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         NetTab::Dns => dns::draw(app, f, rows[1]),
         NetTab::Nameserver => ns::draw(app, f, rows[1]),
         NetTab::Ddns => ddns::draw(app, f, rows[1]),
+        NetTab::Certs => certs::draw(app, f, rows[1]),
     }
 }
 
@@ -59,7 +61,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
             app.tab = NetTab::ALL[((idx + n - 1) % n) as usize];
             return;
         }
-        KeyCode::Char(c @ '1'..='7') => {
+        KeyCode::Char(c @ '1'..='8') => {
             app.tab = NetTab::ALL[c as usize - '1' as usize];
             return;
         }
@@ -73,6 +75,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         NetTab::Dns => dns::key(app, k),
         NetTab::Nameserver => ns::key(app, k),
         NetTab::Ddns => ddns::key(app, k),
+        NetTab::Certs => certs::key(app, k),
     }
 }
 
@@ -90,6 +93,7 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::NsSettings => ns::submit_settings(app, form),
         FormId::DdnsAccount(i) => ddns::submit_account(app, *i, form),
         FormId::DdnsEntry(i) => ddns::submit_entry(app, *i, form),
+        FormId::Cert(i) => certs::submit(app, *i, form),
         FormId::DdnsSettings => ddns::submit_settings(app, form),
         FormId::IfaceFilter => overview::submit_filter(app, form),
         FormId::ThemeColors => submit_theme_colors(app, form),
@@ -156,6 +160,16 @@ pub fn run_action(app: &mut App, a: Action) {
                 );
             }
         }
+        Action::DeleteCert(i) => {
+            if i < app.cfg.certs.len() {
+                let name = app.cfg.certs.remove(i).name;
+                let used = app.cfg.proxy.apps.iter().any(|a| matches!(&a.tls, bastion_core::proxy::Tls::Managed { cert } if *cert == name));
+                app.save();
+                if used {
+                    app.say("removed, but a site still uses it as 'managed cert'", false);
+                }
+            }
+        }
         Action::DeleteDdns(i) => {
             if i < app.cfg.ddns.entries.len() {
                 app.cfg.ddns.entries.remove(i);
@@ -186,6 +200,7 @@ fn clamp(app: &mut App) {
     fix(&mut app.sel_app, app.cfg.proxy.apps.len());
     fix(&mut app.sel_ddns, app.cfg.ddns.entries.len());
     fix(&mut app.sel_acct, app.cfg.dns_accounts.len());
+    fix(&mut app.sel_cert, app.cfg.certs.len());
     fix(&mut app.sel_zone, app.cfg.nameserver.zones.len());
     let z = app.sel_zone.selected().unwrap_or(0);
     fix(

@@ -72,9 +72,10 @@ pub enum NetTab {
     Dns,
     Nameserver,
     Ddns,
+    Certs,
 }
 impl NetTab {
-    pub const ALL: [NetTab; 7] = [
+    pub const ALL: [NetTab; 8] = [
         Self::Overview,
         Self::Proxy,
         Self::L4,
@@ -82,6 +83,7 @@ impl NetTab {
         Self::Dns,
         Self::Nameserver,
         Self::Ddns,
+        Self::Certs,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -91,7 +93,8 @@ impl NetTab {
             Self::Wireguard => "WireGuard",
             Self::Dns => "DNS resolver",
             Self::Nameserver => "DNS server",
-            Self::Ddns => "Dynamic DNS",
+            Self::Ddns => "DDNS",
+            Self::Certs => "Certificates",
         }
     }
 }
@@ -117,6 +120,7 @@ pub enum FormId {
     DdnsAccount(Option<usize>),
     DdnsEntry(Option<usize>),
     DdnsSettings,
+    Cert(Option<usize>),
 }
 
 #[derive(Clone)]
@@ -129,6 +133,7 @@ pub enum Action {
     DeleteRecord(usize, usize),
     DeleteAccount(usize),
     DeleteDdns(usize),
+    DeleteCert(usize),
     Quit,
 }
 
@@ -171,6 +176,7 @@ pub struct App {
     pub sel_rec: TableState,
     pub sel_ddns: TableState,
     pub sel_acct: TableState,
+    pub sel_cert: TableState,
     pub ddns_state: bastion_core::ddns::State,
     /// girust's answer to "do you still need first-run setup?", refreshed while the Git goal is open
     pub git_inst: Option<bastion_core::girust::Instance>,
@@ -225,6 +231,7 @@ impl App {
             sel_rec: sel(),
             sel_ddns: sel(),
             sel_acct: sel(),
+            sel_cert: sel(),
             ddns_state: Default::default(),
             git_inst: None,
             iface_grep: grep,

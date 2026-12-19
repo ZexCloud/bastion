@@ -43,6 +43,9 @@ pub struct Config {
     pub dns_accounts: Vec<Account>,
     #[serde(default)]
     pub ddns: DdnsConfig,
+    /// Certificates obtained through ACME DNS-01.
+    #[serde(default)]
+    pub certs: Vec<crate::acme::CertEntry>,
     #[serde(default, rename = "addon")]
     pub addons: Vec<Addon>,
 }

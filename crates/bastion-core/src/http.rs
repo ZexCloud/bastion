@@ -42,6 +42,17 @@ pub fn request(
     body: Option<&str>,
     extra: &[&str],
 ) -> Result<Resp> {
+    request_h(method, url, headers, body, extra).map(|(r, _)| r)
+}
+
+/// Like [`request`] but also returns the response headers (names lower-cased).
+pub fn request_h(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+    extra: &[&str],
+) -> Result<(Resp, Vec<(String, String)>)> {
     let mut cfg = String::new();
     cfg.push_str("silent\nshow-error\nmax-time = 30\n");
     cfg.push_str(&format!("url = {}\n", cq(url)));
@@ -52,7 +63,7 @@ pub fn request(
     if let Some(b) = body {
         cfg.push_str(&format!("data = {}\n", cq(b)));
     }
-    cfg.push_str("write-out = \"\\n%{http_code}\"\n");
+    cfg.push_str("include\nwrite-out = \"\\n%{http_code}\"\n");
     let mut child = Command::new("curl")
         .args(extra)
         .args(["--config", "-"])
@@ -67,11 +78,29 @@ pub fn request(
         bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let (body, code) = text.rsplit_once('\n').unwrap_or(("", &text));
-    Ok(Resp {
-        status: code.trim().parse().unwrap_or(0),
-        body: body.to_string(),
-    })
+    let (mut rest, code) = text.rsplit_once('\n').unwrap_or(("", &text));
+    // with `include` the answer is "headers CRLFCRLF body", possibly several header blocks (100-continue, proxies)
+    let mut headers = vec![];
+    while rest.starts_with("HTTP/") {
+        let (head, tail) = match rest.split_once("\r\n\r\n") {
+            Some(x) => x,
+            None => (rest, ""),
+        };
+        headers.clear();
+        for l in head.lines().skip(1) {
+            if let Some((k, v)) = l.split_once(':') {
+                headers.push((k.trim().to_lowercase(), v.trim().to_string()));
+            }
+        }
+        rest = tail;
+    }
+    Ok((
+        Resp {
+            status: code.trim().parse().unwrap_or(0),
+            body: rest.to_string(),
+        },
+        headers,
+    ))
 }
 
 pub fn get(url: &str, headers: &[(&str, &str)], extra: &[&str]) -> Result<Resp> {

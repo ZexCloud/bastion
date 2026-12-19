@@ -86,7 +86,7 @@ pub fn tail_log(h: &Home, n: usize) -> Vec<String> {
 
 /// True when there is anything for the daemon to do.
 pub fn has_work(cfg: &Config) -> bool {
-    cfg.ddns.entries.iter().any(|e| e.enabled)
+    cfg.ddns.entries.iter().any(|e| e.enabled) || cfg.certs.iter().any(|c| c.enabled)
 }
 
 fn stamp() -> String {
@@ -127,6 +127,24 @@ pub fn run(h: &Home) -> Result<()> {
                 }
             }
             Err(e) => println!("{} cannot read the config: {e:#}", stamp()),
+        }
+        if let Ok(cfg) = Config::load(h) {
+            for c in cfg.certs.iter().filter(|c| c.enabled) {
+                if crate::acme::due(h, c, crate::ddns::now()) {
+                    println!("{} cert {}: requesting from {}", stamp(), c.name, c.ca);
+                    let m = crate::acme::issue_and_record(h, &cfg, c, &mut |_| {});
+                    println!(
+                        "{} cert {}: {} {}",
+                        stamp(),
+                        c.name,
+                        if m.ok { "ok" } else { "FAILED" },
+                        m.message
+                    );
+                    if m.ok {
+                        // rpxy hot-reloads cert files; nothing else to do
+                    }
+                }
+            }
         }
         std::thread::sleep(std::time::Duration::from_secs(15));
     }

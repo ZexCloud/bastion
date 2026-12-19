@@ -113,3 +113,14 @@ Keeps hostnames pointed at this machine when your home address changes (home ISP
 * **Hostnames** choose what to publish: IPv4, the machine's IPv6 address, or only the /64 **prefix** (dynv6 then combines it with the host ID/MAC you set up there). IPv6 comes from a stable public address on the chosen interface (temporary/privacy addresses are skipped).
 * **Background process** (`s`, or `bastion daemon start`, started by `bastion apply` when entries exist) keeps checking while the dashboard is closed and only contacts the provider when something changed. `bastion ddns update` forces an update; `bastion ddns status` shows the last results.
 * Tokens are stored in `bastion.toml` (mode 0600). dynv6 and DuckDNS detect the IPv4 address themselves; for other providers Bastion asks the IPv4 lookup URL in the settings (`p`).
+
+## Certificates (Networking tab 8)
+
+Free HTTPS certificates through ACME with the **DNS-01 challenge**: no inbound port is needed, so it works behind a home ISP and CG-NAT, and it is the only way to get **wildcards** (`*.example.org`).
+
+* Pick the CA: Let's Encrypt, Let's Encrypt staging (for testing), **ZeroSSL** (Bastion creates the free account credentials from your email), or any ACME directory URL (with optional EAB key id and HMAC key).
+* The proof is a TXT record at `_acme-challenge.<domain>`, published through one of your **DNS accounts** (Dynamic DNS tab): dynv6, DuckDNS, Cloudflare, or your own `command`. A `command` account must **add** the TXT value on `BASTION_ACTION=txt-set` and remove that value on `txt-clear` (an apex name and its wildcard share one TXT name and need two values at once). DuckDNS can hold only one value, so it cannot do `example.org` + `*.example.org` in one certificate.
+* The domain's DNS must really be served by that provider (for dynv6 that means a dynv6 zone).
+* The background process renews 30 days before expiry (or after two thirds of the lifetime for short-lived certificates) and backs off after failures. `bastion cert issue [name]` requests now, `bastion cert status` lists them.
+* In HTTP proxy, choose HTTPS = **managed cert** and put the certificate name in "Cert file"; rpxy picks the renewed files up by itself. Files live in `~/.bastion/acme/certs/<name>/` (private key mode 0600).
+* Tested end to end against Pebble (the Let's Encrypt test server) with a wildcard and with two names; the real Let's Encrypt, ZeroSSL, dynv6, DuckDNS and Cloudflare endpoints have not been exercised yet.

@@ -50,6 +50,8 @@ pub enum Tls {
     Acme,
     /// Your own certificate files.
     Files { cert: String, key: String },
+    /// A certificate Bastion obtains and renews itself (DNS-01, wildcards): its name in `[[certs]]`.
+    Managed { cert: String },
 }
 
 impl Tls {
@@ -58,6 +60,7 @@ impl Tls {
             Tls::Off => "http",
             Tls::Acme => "https · acme",
             Tls::Files { .. } => "https · cert",
+            Tls::Managed { .. } => "https · managed",
         }
     }
 }
@@ -183,6 +186,16 @@ impl ProxyConfig {
                         o,
                         "tls = {{ https_redirection = {}, acme = true }}",
                         a.https_redirection
+                    );
+                }
+                Tls::Managed { cert } => {
+                    let d = home.acme_dir().join("certs").join(cert);
+                    let _ = writeln!(
+                        o,
+                        "tls = {{ https_redirection = {}, tls_cert_path = {}, tls_cert_key_path = {} }}",
+                        a.https_redirection,
+                        q(&d.join("fullchain.pem").to_string_lossy()),
+                        q(&d.join("privkey.pem").to_string_lossy())
                     );
                 }
                 Tls::Files { cert, key } => {

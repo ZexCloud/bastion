@@ -55,6 +55,11 @@ enum Cmd {
         #[command(subcommand)]
         action: DdnsCmd,
     },
+    /// Certificates (DNS-01, wildcards)
+    Cert {
+        #[command(subcommand)]
+        action: CertCmd,
+    },
     /// Add a command as a tab in the embedded terminal, e.g. `bastion addon add btop btop`
     Addon {
         #[command(subcommand)]
@@ -69,6 +74,14 @@ enum DaemonCmd {
     Start,
     Stop,
     Status,
+}
+
+#[derive(Subcommand)]
+enum CertCmd {
+    /// List certificates and when they expire
+    Status,
+    /// Request or renew now (all, or the named one)
+    Issue { name: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -207,6 +220,60 @@ fn main() -> Result<()> {
                     Some(p) => println!("running (pid {p})"),
                     None => println!("stopped"),
                 },
+            }
+            Ok(())
+        }
+        Some(Cmd::Cert { action }) => {
+            let only = match &action {
+                CertCmd::Issue { name } => name.clone(),
+                CertCmd::Status => None,
+            };
+            let mut failed = false;
+            if let CertCmd::Issue { .. } = action {
+                for c in cfg
+                    .certs
+                    .iter()
+                    .filter(|c| only.as_ref().is_none_or(|n| *n == c.name))
+                {
+                    println!("{}: requesting from {}", c.name, c.ca);
+                    let m = bastion_core::acme::issue_and_record(&home, &cfg, c, &mut |s| {
+                        println!("  {s}")
+                    });
+                    if !m.ok {
+                        failed = true;
+                        println!("  FAILED: {}", m.message);
+                    }
+                }
+            }
+            let now = bastion_core::ddns::now();
+            for c in &cfg.certs {
+                match bastion_core::acme::meta(&home, c) {
+                    Some(m) if m.not_after > 0 => println!(
+                        "{:<12} {:<40} expires in {} days{}",
+                        c.name,
+                        c.domains.join(", "),
+                        m.not_after.saturating_sub(now) / 86400,
+                        if m.ok {
+                            String::new()
+                        } else {
+                            format!("  (last attempt failed: {})", m.message)
+                        }
+                    ),
+                    Some(m) => println!(
+                        "{:<12} {:<40} not issued: {}",
+                        c.name,
+                        c.domains.join(", "),
+                        m.message
+                    ),
+                    None => println!(
+                        "{:<12} {:<40} not requested yet",
+                        c.name,
+                        c.domains.join(", ")
+                    ),
+                }
+            }
+            if failed {
+                std::process::exit(1);
             }
             Ok(())
         }
