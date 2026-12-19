@@ -174,3 +174,13 @@ Entries that cannot work (port already used, a port the proxies own, no hostname
 * `bastion update --check` only says whether something newer exists. `--force` reinstalls even if it is not newer.
 * It replaces the program that is running, so it needs write access to that folder. When the folder belongs to root (e.g. `/usr/bin`), the dashboard pops up a **sudo password** box (the command line lets sudo ask on the terminal). The password is checked with `sudo -v`, handed to a single `sudo -S` call through stdin (never on a command line), wiped from memory afterwards and never saved; with passwordless sudo no box appears. Without sudo, run Bastion as root. If Bastion came from pacman or apt, the package database no longer matches the files afterwards; prefer updating through the package manager there.
 * Nothing is contacted until you ask.
+
+## Zones and records (Networking tab 10, key `0`)
+
+Edit the DNS records at your provider from the dashboard, using the same HTTP token as Dynamic DNS. For now this works with **dynv6** accounts (its REST API v2); other providers need a different API and are not in the editor yet.
+
+* Pick the account with `[` `]`, a zone with `↑/↓`, `Enter` to move into its records (`Esc` back). `a` adds, `e` edits, `d` deletes (with a confirmation), `r` re-reads from the provider. `n` creates a zone and `X` deletes one with all its records.
+* Record types: A, AAAA, CAA, CNAME, MX, SPF, SRV, TXT. The form checks the values first (an A record must be an IPv4 address, MX needs a priority, SRV priority/weight/port, CAA a tag). The type of an existing record cannot be changed; delete and add instead.
+* A token limited to one zone only shows that zone and cannot create zones. Creating and revoking tokens, SSH keys and TSIG keys is done on dynv6.com.
+* Changes go straight to dynv6. The A/AAAA records at the zone itself are the ones Dynamic DNS keeps updating, and a certificate request adds and removes its own `_acme-challenge` TXT records, so leave those alone.
+* Tab names were shortened to fit (Resolver, Certs).

@@ -230,12 +230,11 @@ fn dynv6_get(url: &str, extra: &[&str]) -> Result<String> {
     Ok(r.body.trim().to_string())
 }
 
-const V6: &str = "https://dynv6.com/api/v2";
-
 fn dynv6_zone(token: &str, fqdn: &str) -> Result<(u64, String)> {
+    let v6 = crate::records::base();
     let auth = format!("Bearer {token}");
     let h = [("Authorization", auth.as_str())];
-    let r = http::get(&format!("{V6}/zones"), &h, &[])?;
+    let r = http::get(&format!("{v6}/zones"), &h, &[])?;
     if !r.ok() {
         bail!("dynv6: HTTP {} listing zones", r.status);
     }
@@ -255,6 +254,7 @@ fn dynv6_zone(token: &str, fqdn: &str) -> Result<(u64, String)> {
 }
 
 fn dynv6_txt(token: &str, fqdn: &str, value: Option<&str>) -> Result<()> {
+    let v6 = crate::records::base();
     let (id, zone) = dynv6_zone(token, fqdn)?;
     let auth = format!("Bearer {token}");
     let h = [
@@ -270,7 +270,7 @@ fn dynv6_txt(token: &str, fqdn: &str, value: Option<&str>) -> Result<()> {
             let body = serde_json::json!({"type":"TXT","name":rel,"data":v}).to_string();
             let r = http::request(
                 "POST",
-                &format!("{V6}/zones/{id}/records"),
+                &format!("{v6}/zones/{id}/records"),
                 &h,
                 Some(&body),
                 &[],
@@ -284,13 +284,13 @@ fn dynv6_txt(token: &str, fqdn: &str, value: Option<&str>) -> Result<()> {
             }
         }
         None => {
-            let r = http::get(&format!("{V6}/zones/{id}/records"), &h, &[])?;
+            let r = http::get(&format!("{v6}/zones/{id}/records"), &h, &[])?;
             for rec in json(&r)?.as_array().into_iter().flatten() {
                 if rec["type"] == "TXT" && rec["name"].as_str() == Some(rel.as_str()) {
                     if let Some(rid) = rec["id"].as_u64() {
                         let _ = http::request(
                             "DELETE",
-                            &format!("{V6}/zones/{id}/records/{rid}"),
+                            &format!("{v6}/zones/{id}/records/{rid}"),
                             &h,
                             None,
                             &[],

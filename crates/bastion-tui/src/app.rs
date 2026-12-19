@@ -74,9 +74,10 @@ pub enum NetTab {
     Nameserver,
     Ddns,
     Certs,
+    Zones,
 }
 impl NetTab {
-    pub const ALL: [NetTab; 9] = [
+    pub const ALL: [NetTab; 10] = [
         Self::Overview,
         Self::Ports,
         Self::Proxy,
@@ -86,6 +87,7 @@ impl NetTab {
         Self::Nameserver,
         Self::Ddns,
         Self::Certs,
+        Self::Zones,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -94,10 +96,11 @@ impl NetTab {
             Self::Proxy => "HTTP proxy",
             Self::L4 => "L4 proxy",
             Self::Wireguard => "WireGuard",
-            Self::Dns => "DNS resolver",
+            Self::Dns => "Resolver",
             Self::Nameserver => "DNS server",
             Self::Ddns => "DDNS",
-            Self::Certs => "Certificates",
+            Self::Certs => "Certs",
+            Self::Zones => "Zones",
         }
     }
 }
@@ -128,6 +131,8 @@ pub enum FormId {
     Updates,
     /// the sudo password, asked for when the update has to write a root-owned folder
     Sudo(Box<bastion_core::selfupdate::Update>),
+    RemoteRec(Option<usize>),
+    RemoteZone,
 }
 
 #[derive(Clone)]
@@ -142,6 +147,8 @@ pub enum Action {
     DeleteDdns(usize),
     DeleteCert(usize),
     DeletePort(usize),
+    DeleteRemoteRec(usize),
+    DeleteRemoteZone(usize),
     SelfUpdate(Box<bastion_core::selfupdate::Update>),
     Quit,
 }
@@ -187,6 +194,7 @@ pub struct App {
     pub sel_acct: TableState,
     pub sel_cert: TableState,
     pub sel_port: TableState,
+    pub zv: net::ZonesView,
     pub ddns_state: bastion_core::ddns::State,
     /// girust's answer to "do you still need first-run setup?", refreshed while the Git goal is open
     pub git_inst: Option<bastion_core::girust::Instance>,
@@ -215,6 +223,18 @@ pub enum Job {
     Failed(String),
     /// the answer to "is there a newer Bastion?"
     Update(Option<Box<bastion_core::selfupdate::Update>>),
+    /// zones of a DNS account (`msg` = what to tell the user)
+    Zones {
+        acct: String,
+        res: Result<Vec<bastion_core::records::Zone>, String>,
+        msg: Option<String>,
+    },
+    Recs {
+        acct: String,
+        zone: u64,
+        res: Result<Vec<bastion_core::records::Rec>, String>,
+        msg: Option<String>,
+    },
 }
 
 impl App {
@@ -248,6 +268,7 @@ impl App {
             sel_acct: sel(),
             sel_cert: sel(),
             sel_port: sel(),
+            zv: Default::default(),
             ddns_state: Default::default(),
             git_inst: None,
             iface_grep: grep,
@@ -304,6 +325,22 @@ impl App {
         });
     }
 
+    fn modal_is_none(&self) -> bool {
+        matches!(self.modal, Modal::None)
+    }
+
+    /// Like [`App::spawn`] for work whose result is more than a message.
+    pub fn spawn_job(&mut self, what: &str, f: impl FnOnce() -> Job + Send + 'static) {
+        if self.busy.is_some() {
+            return;
+        }
+        self.busy = Some(what.into());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+    }
+
     /// Called about once a second and on any event.
     pub fn tick(&mut self) {
         while let Ok(j) = self.rx.try_recv() {
@@ -311,6 +348,56 @@ impl App {
             match j {
                 Job::Done(s) => self.say(s, true),
                 Job::Failed(s) => self.say(s, false),
+                Job::Zones { acct, res, msg } if acct == self.zv.acct => match res {
+                    Ok(z) => {
+                        self.zv.zones = z;
+                        self.zv.error.clear();
+                        let n = self.zv.zones.len();
+                        self.zv.sel_zone.select(if n == 0 {
+                            None
+                        } else {
+                            Some(self.zv.sel_zone.selected().unwrap_or(0).min(n - 1))
+                        });
+                        self.zv.rec_zone = None;
+                        if let Some(m) = msg {
+                            self.say(m, true);
+                        }
+                    }
+                    Err(e) => {
+                        self.zv.error = e.clone();
+                        self.say(e, false);
+                    }
+                },
+                Job::Recs {
+                    acct,
+                    zone,
+                    res,
+                    msg,
+                } if acct == self.zv.acct => match res {
+                    Ok(r) => {
+                        self.zv.recs = r;
+                        self.zv.rec_zone = Some(zone);
+                        self.zv.error.clear();
+                        let n = self.zv.recs.len();
+                        self.zv.sel_rec.select(if n == 0 {
+                            None
+                        } else {
+                            Some(self.zv.sel_rec.selected().unwrap_or(0).min(n - 1))
+                        });
+                        if n == 0 {
+                            self.zv.in_recs = false;
+                        }
+                        if let Some(m) = msg {
+                            self.say(m, true);
+                        }
+                    }
+                    Err(e) => {
+                        self.zv.rec_zone = Some(zone);
+                        self.zv.error = e.clone();
+                        self.say(e, false);
+                    }
+                },
+                Job::Zones { .. } | Job::Recs { .. } => {}
                 Job::Update(None) => self.say("no release published for this CPU yet", false),
                 Job::Update(Some(u)) if !u.newer => self.say(
                     format!(
@@ -334,6 +421,9 @@ impl App {
                     )
                 }
             }
+        }
+        if self.module == Module::Networking && self.tab == NetTab::Zones && self.modal_is_none() {
+            net::zones_autoload(self);
         }
         if self.last_sample.elapsed().as_millis() >= 1000 {
             self.sample();

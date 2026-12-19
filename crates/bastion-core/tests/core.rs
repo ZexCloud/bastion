@@ -804,3 +804,34 @@ fn self_update_picks_by_channel_and_compares_versions() {
         Some("cd34")
     );
 }
+
+#[test]
+fn dns_records_validate_and_build_the_right_json() {
+    use bastion_core::records::{Rec, parse_rec};
+    let rec = |typ: &str, data: &str| Rec {
+        typ: typ.into(),
+        data: data.into(),
+        ..Default::default()
+    };
+    assert!(rec("A", "1.2.3.4").validate().is_ok());
+    assert!(rec("A", "::1").validate().is_err());
+    assert!(rec("AAAA", "2001:db8::1").validate().is_ok());
+    assert!(rec("TXT", "").validate().is_err());
+    assert!(rec("PTR", "x").validate().is_err());
+    assert!(
+        rec("MX", "mail.example.org").validate().is_err(),
+        "MX needs a priority"
+    );
+    let mut mx = rec("MX", "mail.example.org");
+    mx.priority = Some(10);
+    assert!(mx.validate().is_ok());
+    let mut caa = rec("CAA", "letsencrypt.org");
+    caa.tag = "issue".into();
+    assert!(caa.validate().is_ok());
+    caa.tag = "nope".into();
+    assert!(caa.validate().is_err());
+    let v = serde_json::json!({"id": 7, "type": "SRV", "name": "_sip._tcp", "data": "sip.example.org", "priority": 1, "weight": 2, "port": 5060, "expandedData": "sip.example.org."});
+    let r = parse_rec(&v).unwrap();
+    assert_eq!((r.id, r.port, r.weight), (7, Some(5060), Some(2)));
+    assert!(r.validate().is_ok());
+}

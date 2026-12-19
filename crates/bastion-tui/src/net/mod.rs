@@ -7,6 +7,8 @@ mod overview;
 mod ports;
 mod proxy;
 mod wg;
+mod zones;
+pub use zones::{ZonesView, autoload as zones_autoload};
 
 use crate::{app::*, form::Form, theme::*};
 use anyhow::{Result, bail};
@@ -48,6 +50,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         NetTab::Nameserver => ns::draw(app, f, rows[1]),
         NetTab::Ddns => ddns::draw(app, f, rows[1]),
         NetTab::Certs => certs::draw(app, f, rows[1]),
+        NetTab::Zones => zones::draw(app, f, rows[1]),
     }
 }
 
@@ -67,6 +70,10 @@ pub fn key(app: &mut App, k: KeyEvent) {
             app.tab = NetTab::ALL[c as usize - '1' as usize];
             return;
         }
+        KeyCode::Char('0') => {
+            app.tab = NetTab::ALL[9];
+            return;
+        }
         _ => {}
     }
     match app.tab {
@@ -79,6 +86,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         NetTab::Nameserver => ns::key(app, k),
         NetTab::Ddns => ddns::key(app, k),
         NetTab::Certs => certs::key(app, k),
+        NetTab::Zones => zones::key(app, k),
     }
 }
 
@@ -99,6 +107,8 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::Cert(i) => certs::submit(app, *i, form),
         FormId::Updates => crate::updates::submit(app, form),
         FormId::Sudo(u) => crate::updates::submit_password(app, u, form),
+        FormId::RemoteRec(i) => zones::submit_record(app, *i, form),
+        FormId::RemoteZone => zones::submit_zone(app, form),
         FormId::Port(i) => ports::submit(app, *i, form),
         FormId::DdnsSettings => ddns::submit_settings(app, form),
         FormId::IfaceFilter => overview::submit_filter(app, form),
@@ -182,6 +192,8 @@ pub fn run_action(app: &mut App, a: Action) {
                 ports::apply(app, "closed");
             }
         }
+        Action::DeleteRemoteRec(i) => zones::delete_record(app, i),
+        Action::DeleteRemoteZone(i) => zones::delete_zone(app, i),
         Action::DeleteDdns(i) => {
             if i < app.cfg.ddns.entries.len() {
                 app.cfg.ddns.entries.remove(i);
