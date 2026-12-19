@@ -11,8 +11,19 @@ fn cur(app: &App) -> Option<usize> {
 
 pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let n = app.tunnels.len();
-    let h = (n.clamp(1, 6) as u16 + 3).min(r.height / 3);
-    let rows = Layout::vertical([Constraint::Min(8), Constraint::Length(h)]).split(r);
+    let h = (n.clamp(1, 6) as u16 + 3).min(r.height / 4);
+    // managed section: tunnel details (7) + peer table (header + borders + peers), no taller
+    let peers = cur(app)
+        .map(|i| app.cfg.wireguard.interfaces[i].peers.len())
+        .unwrap_or(0)
+        .clamp(1, 8) as u16;
+    let want = if cur(app).is_none() { 6 } else { 7 + 3 + peers }.max(app.cfg.wireguard.interfaces.len() as u16 + 2).max(6);
+    let rows = Layout::vertical([
+        Constraint::Length(want.min(r.height.saturating_sub(h))),
+        Constraint::Length(h),
+        Constraint::Min(0),
+    ])
+    .split(r);
     draw_managed(app, f, rows[0]);
     draw_detected(app, f, rows[1]);
 }

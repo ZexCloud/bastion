@@ -447,14 +447,20 @@ impl App {
             }
             return;
         }
-        if self.module == Module::Terminal {
-            // Tab / Shift+Tab belong to the shell; Alt+Up/Down (or Alt+Tab) move between goals
-            let alt = k.modifiers.contains(KeyModifiers::ALT);
+        // Alt+Up/Down (or Alt+Tab) move between goals everywhere; Alt+Left/Right switch tabs
+        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        if alt {
             match k.code {
-                KeyCode::Down | KeyCode::Tab if alt => return self.cycle(1),
-                KeyCode::Up | KeyCode::BackTab if alt => return self.cycle(-1),
+                KeyCode::Down | KeyCode::Tab => return self.cycle(1),
+                KeyCode::Up | KeyCode::BackTab => return self.cycle(-1),
+                KeyCode::Left | KeyCode::Right if self.module == Module::Networking => {
+                    return net::key(self, KeyEvent::new(k.code, KeyModifiers::NONE));
+                }
                 _ => {}
             }
+        }
+        if self.module == Module::Terminal {
+            // Tab / Shift+Tab belong to the shell
             self.terms.key(k, &self.cfg);
             return;
         }
