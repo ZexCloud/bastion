@@ -39,7 +39,16 @@ Recommends: curl, tar
 Description: $desc
  Static binary (no dependencies). Run \`bastion\` or \`bst\`.
 EOF
-  dpkg-deb --root-owner-group -Zgzip --build "$d" "$out/bastion_${ver}_${debarch}.deb" >/dev/null
+  if command -v dpkg-deb >/dev/null; then
+    dpkg-deb --root-owner-group -Zgzip --build "$d" "$out/bastion_${ver}_${debarch}.deb" >/dev/null
+  else
+    # no dpkg here: assemble the .deb (ar of debian-binary, control.tar.gz, data.tar.gz) by hand
+    w=$(mktemp -d); echo 2.0 > "$w/debian-binary"
+    tar --owner=0 --group=0 --numeric-owner -czf "$w/control.tar.gz" -C "$d/DEBIAN" .
+    tar --owner=0 --group=0 --numeric-owner -czf "$w/data.tar.gz" -C "$d" usr
+    (cd "$w" && ar rc "$OLDPWD/$out/bastion_${ver}_${debarch}.deb" debian-binary control.tar.gz data.tar.gz)
+    rm -rf "$w"
+  fi
   rm -rf "$d"
 done
 
