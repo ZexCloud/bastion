@@ -143,8 +143,25 @@ impl Service {
     pub fn write_config(self, h: &Home, cfg: &Config) -> Result<PathBuf> {
         h.ensure()?;
         let (errs, body) = match self {
-            Self::Rpxy => (cfg.proxy.validate(), cfg.proxy.render(h)),
-            Self::RpxyL4 => (cfg.l4.validate(), cfg.l4.render()),
+            Self::Rpxy => (
+                cfg.proxy.validate(),
+                cfg.proxy
+                    .render_for(h, cfg.l4.front.then_some(cfg.l4.rpxy_port)),
+            ),
+            Self::RpxyL4 => {
+                let mut errs = cfg.l4.validate();
+                if cfg.l4.front && cfg.l4.rpxy_port == cfg.proxy.listen_port_tls {
+                    errs.push(format!(
+                        "the HTTP proxy's internal port ({}) must differ from the public HTTPS port",
+                        cfg.l4.rpxy_port
+                    ));
+                }
+                (
+                    errs,
+                    cfg.l4
+                        .render(cfg.l4.front.then_some(cfg.proxy.listen_port_tls)),
+                )
+            }
             Self::Hickory => (
                 cfg.nameserver.validate(),
                 cfg.nameserver.render(&h.zone_dir()),
@@ -179,7 +196,7 @@ impl Service {
             Self::Rpxy if cfg.proxy.apps.is_empty() => Some(
                 "rpxy needs at least one site to serve. Add one on the HTTP proxy tab (press a), then start it.",
             ),
-            Self::RpxyL4 if cfg.l4.routes.is_empty() => Some(
+            Self::RpxyL4 if cfg.l4.routes.is_empty() && !cfg.l4.front => Some(
                 "rpxy-l4 needs at least one route. Add one on the L4 proxy tab (press a), then start it.",
             ),
             _ => None,

@@ -60,6 +60,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     );
 
     let cols = Layout::horizontal([Constraint::Length(30), Constraint::Min(30)]).split(rows[1]);
+    let right = Layout::vertical([Constraint::Min(4), Constraint::Length(6)]).split(cols[1]);
     // --- accounts
     let items: Vec<ListItem> = app
         .cfg
@@ -154,7 +155,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 )),
             ])
             .block(panel("Hostnames", true)),
-            cols[1],
+            right[0],
         );
     } else {
         f.render_stateful_widget(
@@ -174,10 +175,67 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 "Hostnames   a add · e edit · d delete · u update now",
                 true,
             )),
-            cols[1],
+            right[0],
             &mut app.sel_ddns,
         );
     }
+
+    // --- details of the selected hostname: what was sent and what the provider answered
+    let detail: Vec<Line> = match cur_entry(app).map(|i| &app.cfg.ddns.entries[i]) {
+        None => vec![Line::from(Span::styled(
+            " select a hostname to see what was sent and the provider's answer",
+            dim(),
+        ))],
+        Some(e) => {
+            let kind = app
+                .cfg
+                .dns_accounts
+                .iter()
+                .find(|a| a.name == e.account)
+                .map_or("missing account!", |a| a.kind.kind());
+            let mut l = vec![Line::from(vec![
+                Span::styled(format!(" {} ", e.host), bold(accent())),
+                Span::styled(format!("via {} ({kind})", e.account), dim()),
+            ])];
+            match state.get(&e.name) {
+                None => l.push(Line::from(Span::styled(
+                    " never tried: press u to update now",
+                    dim(),
+                ))),
+                Some(s) => {
+                    l.push(Line::from(vec![
+                        Span::styled(" sent    ", dim()),
+                        Span::styled(
+                            if s.sent.is_empty() {
+                                "nothing".to_string()
+                            } else {
+                                s.sent.clone()
+                            },
+                            Style::default().fg(text()),
+                        ),
+                    ]));
+                    l.push(Line::from(vec![
+                        Span::styled(" answer  ", dim()),
+                        Span::styled(
+                            format!(
+                                "{} ({} ago)",
+                                s.message.replace('\n', " "),
+                                dur(ddns::now().saturating_sub(s.tried))
+                            ),
+                            Style::default().fg(if s.ok { good() } else { bad() }),
+                        ),
+                    ]));
+                }
+            }
+            l
+        }
+    };
+    f.render_widget(
+        Paragraph::new(detail)
+            .wrap(ratatui::widgets::Wrap { trim: true })
+            .block(panel("details", false)),
+        right[1],
+    );
 
     // --- log
     let n = rows[2].height.saturating_sub(2) as usize;

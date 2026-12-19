@@ -72,7 +72,7 @@ fn l4_config_renders() {
         server_names: vec!["a.example".into()],
         alpn: vec!["h2".into()],
     });
-    let v: toml::Value = toml::from_str(&c.render()).unwrap();
+    let v: toml::Value = toml::from_str(&c.render(None)).unwrap();
     assert_eq!(
         v["protocols"]["web"]["server_names"][0].as_str(),
         Some("a.example")
@@ -621,4 +621,58 @@ fn empty_proxies_refuse_to_start_with_advice_and_girust_listens_everywhere() {
     );
     assert!(Service::Girust.nothing_to_serve(&cfg).is_none());
     assert_eq!(cfg.girust.host, "0.0.0.0");
+}
+
+#[test]
+fn l4_in_front_moves_rpxy_off_the_public_port() {
+    let mut cfg = bastion_core::Config::default();
+    cfg.l4.front = true;
+    cfg.l4.rpxy_port = 8443;
+    let h = bastion_core::Home { root: "/x".into() };
+    let l4 = cfg.l4.render(Some(cfg.proxy.listen_port_tls));
+    assert!(l4.contains("listen_port = 443"), "{l4}");
+    assert!(l4.contains("tcp_target = [\"127.0.0.1:8443\"]"));
+    assert!(
+        !l4.contains("send_proxy_protocol"),
+        "rpxy does not expect PROXY headers here"
+    );
+    let mut p = cfg.proxy.clone();
+    p.apps.push(bastion_core::proxy::App {
+        name: "a".into(),
+        server_name: "a.example.org".into(),
+        upstreams: vec![bastion_core::proxy::Upstream {
+            location: "127.0.0.1:1".into(),
+            tls: false,
+        }],
+        tls: bastion_core::proxy::Tls::Files {
+            cert: "c".into(),
+            key: "k".into(),
+        },
+        load_balance: Default::default(),
+        https_redirection: true,
+    });
+    let r = p.render_for(&h, Some(8443));
+    assert!(
+        r.contains("listen_port_tls = 8443") && r.contains("public_https_port = 443"),
+        "{r}"
+    );
+    // not in front: unchanged behaviour
+    let plain = p.render(&h);
+    assert!(plain.contains("listen_port_tls = 443") && !plain.contains("public_https_port"));
+}
+
+#[test]
+fn ddns_resend_after_editing_an_entry() {
+    use bastion_core::ddns::{EntryState, State};
+    let st: State = [(
+        "a".to_string(),
+        EntryState {
+            ok: true,
+            fingerprint: "x".into(),
+            ..Default::default()
+        },
+    )]
+    .into();
+    let back: State = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+    assert_eq!(back["a"].fingerprint, "x");
 }

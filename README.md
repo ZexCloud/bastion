@@ -146,3 +146,9 @@ Under the goals list, the sidebar shows CPU (whole machine, not per core), **RAM
 ## Git host reachability
 
 girust listens on `0.0.0.0` by default so you can open it from another device; the Git screen lists the LAN addresses (`from LAN`). Choose `127.0.0.1` in its settings if it should only be reachable through the proxy. Existing installs that already saved `127.0.0.1` keep it until you change it.
+
+## L4 proxy in front (one public port for everything)
+
+On the L4 proxy tab press `p` and set **In front**. Then rpxy-l4 holds the public HTTPS port (the HTTP proxy's HTTPS port, normally 443; TCP and UDP/QUIC) and hands everything no route claims to the HTTP proxy, which moves to an internal port (default 8443). Your L4 routes can claim other traffic on 443 first: SSH, a mail server by SNI, WireGuard over UDP. Plain HTTP (port 80) stays on the HTTP proxy, and its https redirects point at the public port.
+
+Limits: the HTTP proxy sees `127.0.0.1` as the client address for HTTPS (no PROXY header is sent, because rpxy accepts PROXY headers on all its ports and would then reject plain port-80 visitors). The internal port is still reachable directly unless your firewall blocks it. rpxy's own tls-alpn ACME mode does not pass through reliably; use the Certificates tab (DNS-01) instead.

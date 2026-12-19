@@ -107,6 +107,12 @@ pub struct EntryState {
     pub ipv6: String,
     #[serde(default)]
     pub prefix: String,
+    /// What the update was made of (host, account, token, mode), so editing an entry forces a resend.
+    #[serde(default)]
+    pub fingerprint: String,
+    /// What was actually sent last, for display.
+    #[serde(default)]
+    pub sent: String,
 }
 
 pub type State = BTreeMap<String, EntryState>;
@@ -195,7 +201,29 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                 V6Mode::Off => {}
             }
         }
+        {
+            use sha2::{Digest, Sha256};
+            let raw = format!(
+                "{}|{}|{}|{:?}|{}",
+                e.host,
+                e.account,
+                acct.kind.secret(),
+                e.ipv6,
+                e.iface
+            );
+            next.fingerprint = format!("{:x}", Sha256::digest(raw.as_bytes()))[..16].to_string();
+        }
+        next.sent = [
+            u.ipv4.as_ref().map(|v| format!("IPv4 {v}")),
+            u.ipv6.as_ref().map(|v| format!("IPv6 {v}")),
+            u.ipv6_prefix.as_ref().map(|v| format!("prefix {v}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
         let same = prev.ok
+            && prev.fingerprint == next.fingerprint
             && prev.ipv4 == next.ipv4
             && prev.ipv6 == next.ipv6
             && prev.prefix == next.prefix;
@@ -223,6 +251,8 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                 ipv4: prev.ipv4.clone(),
                 ipv6: prev.ipv6.clone(),
                 prefix: prev.prefix.clone(),
+                fingerprint: prev.fingerprint.clone(),
+                sent: prev.sent.clone(),
             };
             state.insert(e.name.clone(), s.clone());
             save_state(h, state);

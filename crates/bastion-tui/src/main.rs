@@ -162,7 +162,7 @@ fn main() -> Result<()> {
                     }
                 );
             }
-            if !cfg.l4.routes.is_empty() {
+            if !cfg.l4.routes.is_empty() || cfg.l4.front {
                 println!(
                     "rpxy-l4: {}",
                     match Service::RpxyL4.start(&home, &cfg) {

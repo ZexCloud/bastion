@@ -12,11 +12,18 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     .split(r);
     let c = &app.cfg.l4;
     let extra = vec![Span::styled(
-        format!(
-            "   listens :{} · PROXY protocol {}",
-            c.listen_port,
-            if c.send_proxy_protocol { "on" } else { "off" }
-        ),
+        if c.front {
+            format!(
+                "   IN FRONT: public :{} → HTTP proxy on 127.0.0.1:{} (no PROXY header)",
+                app.cfg.proxy.listen_port_tls, c.rpxy_port
+            )
+        } else {
+            format!(
+                "   listens :{} · PROXY protocol {}",
+                c.listen_port,
+                if c.send_proxy_protocol { "on" } else { "off" }
+            )
+        },
         dim(),
     )];
     f.render_widget(svc_card(app, Service::RpxyL4, extra), rows[0]);
@@ -121,6 +128,16 @@ pub fn key(app: &mut App, k: KeyEvent) {
                             "the single public port everything arrives on",
                         ),
                         Field::toggle(
+                            "In front",
+                            c.front,
+                            "L4 takes the public HTTPS port (443) and passes the rest to the HTTP proxy; routes here can claim SSH, mail, etc. on it",
+                        ),
+                        Field::text(
+                            "HTTP proxy port",
+                            c.rpxy_port.to_string(),
+                            "only for 'in front': where the HTTP proxy listens for HTTPS on this machine",
+                        ),
+                        Field::toggle(
                             "PROXY proto",
                             c.send_proxy_protocol,
                             "tell backends (e.g. the HTTP proxy) the real client IP; backend must expect it",
@@ -221,7 +238,16 @@ pub fn submit_settings(app: &mut App, f: &mut Form) -> Result<()> {
         .get(0)
         .parse()
         .map_err(|_| anyhow::anyhow!("port must be a number"))?;
-    app.cfg.l4.send_proxy_protocol = f.yes(1);
+    app.cfg.l4.front = f.yes(1);
+    app.cfg.l4.rpxy_port = f
+        .get(2)
+        .parse()
+        .map_err(|_| anyhow::anyhow!("the HTTP proxy port must be a number"))?;
+    app.cfg.l4.send_proxy_protocol = f.yes(3);
+    if app.cfg.l4.front {
+        // the HTTP proxy has to move off the public port; rewrite and reload it too
+        let _ = Service::Rpxy.write_config(&app.home, &app.cfg);
+    }
     applied(app);
     Ok(())
 }
