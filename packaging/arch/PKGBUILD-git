@@ -1,0 +1,38 @@
+# Maintainer: ZexCloud
+# Builds the newest commit from source. `bastion` (the other PKGBUILD) installs the prebuilt release.
+pkgname=bastion-git
+pkgver=r0.0000000
+pkgrel=1
+pkgdesc='TUI control panel for a headless server (git version, built from source)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/ZexCloud/bastion'
+license=('MIT')
+makedepends=('cargo' 'git')
+provides=('bastion')
+conflicts=('bastion')
+source=('bastion::git+https://github.com/ZexCloud/bastion.git')
+sha256sums=('SKIP')
+
+pkgver() {
+  cd bastion
+  printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+  cd bastion
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd bastion
+  export RUSTUP_TOOLCHAIN=stable CARGO_TARGET_DIR=target
+  cargo build --release --frozen
+}
+
+package() {
+  cd bastion
+  install -Dm755 target/release/bastion "$pkgdir/usr/bin/bastion"
+  install -Dm755 target/release/bst "$pkgdir/usr/bin/bst"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/bastion/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/bastion/LICENSE"
+}

@@ -1,15 +1,78 @@
 #!/usr/bin/env bash
-# Build static linux x86_64 + aarch64 tarballs and publish a GitHub pre-release.
-# usage: scripts/release.sh v0.1.1 "notes"
+# Build static linux x86_64 + aarch64 and publish ONE GitHub pre-release holding everything:
+#   tarballs (both arches), .deb (amd64, arm64), Arch .pkg.tar.zst (x86_64),
+#   PKGBUILD (prebuilt, checksummed) and PKGBUILD-git (builds from source), SHA256SUMS.
+# usage: scripts/release.sh v0.5.0 "notes"
 set -euo pipefail
 tag=$1; notes=${2:-"Pre-release build for testing."}
+ver=${tag#v}
 out=dist/$tag; rm -rf "$out"; mkdir -p "$out"
+desc="TUI control panel for a headless server: proxies, WireGuard, DNS, git host, terminal"
+
 for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
   cargo build --release --target $t
   arch=${t%%-*}
-  d=$(mktemp -d); cp target/$t/release/bastion target/$t/release/bst README.md LICENSE "$d"
+  bin=target/$t/release
+  # --- tarball
+  d=$(mktemp -d); cp $bin/bastion $bin/bst README.md LICENSE "$d"
   tar czf "$out/bastion-$tag-linux-$arch.tar.gz" -C "$d" .
   rm -rf "$d"
+  # --- .deb
+  case $arch in x86_64) debarch=amd64;; aarch64) debarch=arm64;; esac
+  d=$(mktemp -d)
+  install -Dm755 $bin/bastion "$d/usr/bin/bastion"
+  install -Dm755 $bin/bst "$d/usr/bin/bst"
+  install -Dm644 README.md "$d/usr/share/doc/bastion/README.md"
+  install -Dm644 LICENSE "$d/usr/share/doc/bastion/copyright"
+  mkdir -p "$d/DEBIAN"
+  size=$(du -sk "$d/usr" | cut -f1)
+  cat > "$d/DEBIAN/control" <<EOF
+Package: bastion
+Version: $ver
+Section: admin
+Priority: optional
+Architecture: $debarch
+Installed-Size: $size
+Maintainer: ZexCloud <https://github.com/ZexCloud>
+Homepage: https://github.com/ZexCloud/bastion
+Recommends: curl, tar
+Description: $desc
+ Static binary (no dependencies). Run \`bastion\` or \`bst\`.
+EOF
+  dpkg-deb --root-owner-group -Zgzip --build "$d" "$out/bastion_${ver}_${debarch}.deb" >/dev/null
+  rm -rf "$d"
 done
-(cd "$out" && sha256sum *.tar.gz > SHA256SUMS)
+
+# --- Arch package (x86_64), assembled by hand so no Arch tools are needed here
+d=$(mktemp -d); bin=target/x86_64-unknown-linux-musl/release
+install -Dm755 $bin/bastion "$d/usr/bin/bastion"
+install -Dm755 $bin/bst "$d/usr/bin/bst"
+install -Dm644 README.md "$d/usr/share/doc/bastion/README.md"
+install -Dm644 LICENSE "$d/usr/share/licenses/bastion/LICENSE"
+size=$(du -sb "$d/usr" | cut -f1)
+cat > "$d/.PKGINFO" <<EOF
+pkgname = bastion
+pkgbase = bastion
+pkgver = $ver-1
+pkgdesc = $desc
+url = https://github.com/ZexCloud/bastion
+builddate = $(date +%s)
+packager = ZexCloud
+size = $size
+arch = x86_64
+license = MIT
+conflict = bastion-git
+EOF
+(cd "$d" && tar --owner=0 --group=0 --numeric-owner --sort=name -I 'zstd -19 -T0' \
+  -cf "$OLDPWD/$out/bastion-$ver-1-x86_64.pkg.tar.zst" .PKGINFO usr)
+rm -rf "$d"
+
+# --- PKGBUILDs
+sx=$(sha256sum "$out/bastion-$tag-linux-x86_64.tar.gz" | cut -d' ' -f1)
+sa=$(sha256sum "$out/bastion-$tag-linux-aarch64.tar.gz" | cut -d' ' -f1)
+sed "s/@VER@/$ver/; s/@SHA_X86@/$sx/; s/@SHA_ARM@/$sa/" packaging/arch/PKGBUILD.in > "$out/PKGBUILD"
+cp packaging/arch/PKGBUILD-git "$out/PKGBUILD-git"
+
+(cd "$out" && sha256sum * > SHA256SUMS)
+[ -z "${DRY_RUN:-}" ] || { echo "dry run: built $out"; exit 0; }
 gh release create "$tag" "$out"/* --prerelease --title "Bastion $tag" --notes "$notes"

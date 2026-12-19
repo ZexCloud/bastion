@@ -94,3 +94,13 @@ Every service can be installed two ways: `NAME` downloads the newest release fro
 * **Interface filter** (`f` on the Overview): hide lo / bridges (br-*, docker0, virbr*) / veth / down interfaces, plus a `grep` over `ip -br a` style lines, e.g. `172\.` (only 172.x) or `-v ^br- | grep -v veth`. Flags: -v -i -w -F -E -e. The traffic graphs follow the filter.
 * **Listening ports** show one line per port with v4 and v6 (and link-local) together; `v` cycles IPv4+IPv6 / IPv4 only / IPv6 only, `e` shows only ports reachable from outside.
 * **Other VPNs** on the WireGuard tab: Tailscale, NetBird, ZeroTier, Nebula, Mullvad, NordVPN, WARP and any other wg interface are detected (read-only); `x` shows the vendor's own status output.
+
+## Packages
+
+Every pre-release carries, next to the tarballs:
+
+* `bastion_VERSION_amd64.deb` / `bastion_VERSION_arm64.deb` for Debian-based distros (`sudo apt install ./bastion_*.deb`),
+* `bastion-VERSION-1-x86_64.pkg.tar.zst` for Arch-based distros (`sudo pacman -U bastion-*.pkg.tar.zst`),
+* `PKGBUILD` (installs the prebuilt release, x86_64 and aarch64) and `PKGBUILD-git` (package `bastion-git`, builds the newest commit from source).
+
+The packages hold static binaries (`bastion` and `bst`) and have no dependencies. The Arch `.pkg.tar.zst` is assembled without Arch tools, so it has no `.MTREE`.

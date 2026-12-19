@@ -121,6 +121,7 @@ pub enum Action {
     DeletePeer(usize, usize),
     DeleteZone(usize),
     DeleteRecord(usize, usize),
+    Quit,
 }
 
 pub enum Modal {
@@ -389,6 +390,14 @@ impl App {
                 return;
             }
             Modal::Confirm(t, a) => {
+                // Ctrl+C on the quit question means "yes, really"
+                if matches!(a, Action::Quit)
+                    && k.code == KeyCode::Char('c')
+                    && k.modifiers.contains(KeyModifiers::CONTROL)
+                {
+                    self.quit = true;
+                    return;
+                }
                 match k.code {
                     KeyCode::Char('y') | KeyCode::Enter => net::run_action(self, a),
                     KeyCode::Char('n') | KeyCode::Esc => {}
@@ -451,11 +460,11 @@ impl App {
         }
         match k.code {
             KeyCode::Char('q') => {
-                self.quit = true;
+                self.ask_quit();
                 return;
             }
             KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                self.quit = true;
+                self.ask_quit();
                 return;
             }
             KeyCode::Char('T') => {
@@ -514,6 +523,10 @@ impl App {
             },
             _ => self.modal = Modal::Themes(sel),
         }
+    }
+
+    fn ask_quit(&mut self) {
+        self.modal = Modal::Confirm("Quit Bastion? Services keep running.".into(), Action::Quit);
     }
 
     fn cycle(&mut self, d: i32) {

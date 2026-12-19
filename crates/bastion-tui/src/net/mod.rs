@@ -129,6 +129,7 @@ pub fn run_action(app: &mut App, a: Action) {
             }
             ns::applied(app);
         }
+        Action::Quit => app.quit = true,
         Action::DeletePeer(i, p) => {
             if let Some(ifc) = app.cfg.wireguard.interfaces.get_mut(i) {
                 if p < ifc.peers.len() {
