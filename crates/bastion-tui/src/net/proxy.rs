@@ -14,12 +14,12 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let extra = vec![Span::styled(
         if app.cfg.l4.front {
             format!(
-                "   listens :{} http · 127.0.0.1:{} https (public :{} is held by the L4 proxy)",
+                "   public :{} http · :{} https internal (the public :{} is held by the L4 proxy)",
                 p.listen_port, app.cfg.l4.rpxy_port, p.listen_port_tls
             )
         } else {
             format!(
-                "   listens :{} http · :{} https",
+                "   public :{} http · :{} https (the L4 proxy is not in front)",
                 p.listen_port, p.listen_port_tls
             )
         },

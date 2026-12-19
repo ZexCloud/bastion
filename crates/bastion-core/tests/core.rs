@@ -676,3 +676,28 @@ fn ddns_resend_after_editing_an_entry() {
     let back: State = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
     assert_eq!(back["a"].fingerprint, "x");
 }
+
+#[test]
+fn old_saved_girust_loopback_is_upgraded_but_a_chosen_one_is_kept() {
+    let dir = std::env::temp_dir().join(format!("bst-host-{}", std::process::id()));
+    let h = bastion_core::Home { root: dir.clone() };
+    h.ensure().unwrap();
+    let write = |extra: &str| {
+        std::fs::write(
+            h.config_file(),
+            format!("[girust]\nhost = \"127.0.0.1\"\nport = 3000\nsignup = \"closed\"\n{extra}"),
+        )
+        .unwrap()
+    };
+    write("");
+    assert_eq!(
+        bastion_core::Config::load(&h).unwrap().girust.host,
+        "0.0.0.0"
+    );
+    write("host_chosen = true\n");
+    assert_eq!(
+        bastion_core::Config::load(&h).unwrap().girust.host,
+        "127.0.0.1"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

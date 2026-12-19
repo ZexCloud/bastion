@@ -14,13 +14,14 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let extra = vec![Span::styled(
         if c.front {
             format!(
-                "   IN FRONT: public :{} → HTTP proxy on 127.0.0.1:{} (no PROXY header)",
+                "   IN FRONT: public :{} → HTTP proxy on :{} (no PROXY header)",
                 app.cfg.proxy.listen_port_tls, c.rpxy_port
             )
         } else {
             format!(
-                "   listens :{} · PROXY protocol {}",
+                "   standalone on :{} (NOT in front of the HTTP proxy: p → In front to take over :{}) · PROXY {}",
                 c.listen_port,
+                app.cfg.proxy.listen_port_tls,
                 if c.send_proxy_protocol { "on" } else { "off" }
             )
         },
@@ -64,6 +65,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             Line::from(Span::styled("  One public port, many services. Press n to add a route, e.g.:", bold(text()))),
             Line::from(Span::styled("   ssh → 10.0.0.2:22   ·   wireguard → 127.0.0.1:51820   ·   tls (SNI mail.example.org) → mail server", dim())),
             Line::from(Span::styled("  Traffic that matches no route is dropped, which keeps the port clean.", dim())),
+            Line::from(Span::styled("  To make this the public front door (L4 on 443, the HTTP proxy behind it): press p and turn on 'In front'.", dim())),
         ]).block(panel(title, true)), rows[1]);
     } else {
         f.render_stateful_widget(

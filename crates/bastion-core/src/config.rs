@@ -57,7 +57,13 @@ impl Config {
             return Ok(Config::default());
         }
         let s = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
-        toml::from_str(&s).with_context(|| format!("parsing {}", p.display()))
+        let mut c: Config =
+            toml::from_str(&s).with_context(|| format!("parsing {}", p.display()))?;
+        // 127.0.0.1 was the old default and got written into saved configs; only keep it when chosen
+        if !c.girust.host_chosen && c.girust.host == "127.0.0.1" {
+            c.girust.host = "0.0.0.0".into();
+        }
+        Ok(c)
     }
 
     /// Saved 0600 because it contains WireGuard private keys.

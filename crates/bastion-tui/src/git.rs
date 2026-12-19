@@ -31,7 +31,8 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let g = &app.cfg.girust;
     let extra = vec![Span::styled(
         format!(
-            "   web :{}{}",
+            "   web {}:{}{}",
+            g.host,
             g.port,
             if g.ssh_port != 0 {
                 format!(" · ssh :{}", g.ssh_port)
@@ -53,6 +54,16 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         ])
     };
     l.push(kv("address", g.public_url(&app.cfg), accent()));
+    if running {
+        let on_disk = std::fs::read_to_string(Service::Girust.config_path(&app.home)).ok();
+        if on_disk.is_some_and(|d| d != g.render(&app.home, &app.cfg)) {
+            l.push(kv(
+                "restart",
+                "settings changed since it started: press s to stop, then s to start".to_string(),
+                warn(),
+            ));
+        }
+    }
     let lan = g.lan_urls();
     if !lan.is_empty() {
         l.push(kv("from LAN", lan.join("   "), accent()));
@@ -280,6 +291,7 @@ fn admin_modal(app: &mut App, title: &str, args: &[&str]) {
 pub fn submit_settings(app: &mut App, f: &mut Form) -> Result<()> {
     let mut g = app.cfg.girust.clone();
     g.host = f.get(0).to_string();
+    g.host_chosen = true;
     g.port = f
         .get(1)
         .parse()

@@ -15,6 +15,10 @@ use std::{fmt::Write as _, io::Write as _, path::PathBuf, process::Stdio};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GirustConfig {
     pub host: String,
+    /// True once the user picked the address themselves; older configs only carry the former
+    /// default 127.0.0.1, which is upgraded to 0.0.0.0 on load.
+    #[serde(default)]
+    pub host_chosen: bool,
     pub port: u16,
     /// Empty = `<bastion home>/girust/data`.
     #[serde(default)]
@@ -35,6 +39,7 @@ impl Default for GirustConfig {
     fn default() -> Self {
         Self {
             host: "0.0.0.0".into(),
+            host_chosen: false,
             port: 3000,
             data_dir: String::new(),
             signup: "closed".into(),
