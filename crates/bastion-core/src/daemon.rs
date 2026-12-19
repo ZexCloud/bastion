@@ -94,41 +94,46 @@ fn stamp() -> String {
     format!("[{}]", s)
 }
 
-/// Blocks forever. Re-reads bastion.toml every round so dashboard changes apply at once.
-pub fn run(h: &Home) -> Result<()> {
-    println!("{} daemon started (pid {})", stamp(), std::process::id());
-    loop {
-        match Config::load(h) {
-            Ok(cfg) => {
-                let mut state = crate::ddns::load_state(h);
-                for e in cfg.ddns.entries.iter().filter(|e| e.enabled) {
-                    let due = state.get(&e.name).is_none_or(|s| {
-                        let wait = if s.ok {
-                            cfg.ddns.interval_secs
-                        } else {
-                            60.min(cfg.ddns.interval_secs)
-                        };
-                        crate::ddns::now().saturating_sub(s.tried) >= wait
-                    });
-                    if due {
-                        let before = state.get(&e.name).map(|s| (s.ok, s.message.clone()));
-                        let s = crate::ddns::run_entry(h, &cfg, e, false, &mut state);
-                        // log only changes, not every "unchanged"
-                        if before != Some((s.ok, s.message.clone())) {
-                            println!(
-                                "{} ddns {}: {} {}",
-                                stamp(),
-                                e.name,
-                                if s.ok { "ok" } else { "FAILED" },
-                                s.message
-                            );
-                        }
+/// One pass over everything that is due: dynamic-DNS updates and certificate renewals.
+/// Safe to call from a timer: a lock makes concurrent passes (timer + daemon) skip each other.
+pub fn tick(h: &Home) {
+    h.ensure().ok();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(h.run_dir().join("tick.lock"));
+    let Ok(lock) = lock else { return };
+    if lock.try_lock().is_err() {
+        return;
+    }
+    match Config::load(h) {
+        Ok(cfg) => {
+            let mut state = crate::ddns::load_state(h);
+            for e in cfg.ddns.entries.iter().filter(|e| e.enabled) {
+                let due = state.get(&e.name).is_none_or(|s| {
+                    let wait = if s.ok {
+                        cfg.ddns.interval_secs
+                    } else {
+                        60.min(cfg.ddns.interval_secs)
+                    };
+                    crate::ddns::now().saturating_sub(s.tried) >= wait
+                });
+                if due {
+                    let before = state.get(&e.name).map(|s| (s.ok, s.message.clone()));
+                    let s = crate::ddns::run_entry(h, &cfg, e, false, &mut state);
+                    // log only changes, not every "unchanged"
+                    if before != Some((s.ok, s.message.clone())) {
+                        println!(
+                            "{} ddns {}: {} {}",
+                            stamp(),
+                            e.name,
+                            if s.ok { "ok" } else { "FAILED" },
+                            s.message
+                        );
                     }
                 }
             }
-            Err(e) => println!("{} cannot read the config: {e:#}", stamp()),
-        }
-        if let Ok(cfg) = Config::load(h) {
             for c in cfg.certs.iter().filter(|c| c.enabled) {
                 if crate::acme::due(h, c, crate::ddns::now()) {
                     println!("{} cert {}: requesting from {}", stamp(), c.name, c.ca);
@@ -140,12 +145,111 @@ pub fn run(h: &Home) -> Result<()> {
                         if m.ok { "ok" } else { "FAILED" },
                         m.message
                     );
-                    if m.ok {
-                        // rpxy hot-reloads cert files; nothing else to do
-                    }
                 }
             }
         }
+        Err(e) => println!("{} cannot read the config: {e:#}", stamp()),
+    }
+}
+
+/// Blocks forever. Re-reads bastion.toml every round so dashboard changes apply at once.
+pub fn run(h: &Home) -> Result<()> {
+    h.ensure()?;
+    // own pidfile, so this also works when systemd (not `start`) launched us
+    std::fs::write(pid_path(h), std::process::id().to_string())?;
+    println!("{} daemon started (pid {})", stamp(), std::process::id());
+    loop {
+        tick(h);
         std::thread::sleep(std::time::Duration::from_secs(15));
     }
+}
+
+pub const UNIT_NAME: &str = "bastion.service";
+
+/// The systemd unit text for running the background process.
+pub fn unit_text(h: &Home, exe: &std::path::Path, system: bool) -> String {
+    format!(
+        "[Unit]\nDescription=Bastion background process (dynamic DNS, certificate renewal)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={} --home {} daemon run\nRestart=on-failure\nRestartSec=10\nStandardOutput=append:{}\nStandardError=append:{}\n\n[Install]\nWantedBy={}\n",
+        exe.display(),
+        h.root.display(),
+        log_path(h).display(),
+        log_path(h).display(),
+        if system {
+            "multi-user.target"
+        } else {
+            "default.target"
+        }
+    )
+}
+
+fn systemctl(user: bool, args: &[&str]) -> Result<()> {
+    let mut c = std::process::Command::new("systemctl");
+    if user {
+        c.arg("--user");
+    }
+    let o = c
+        .args(args)
+        .output()
+        .context("running systemctl (is this a systemd machine?)")?;
+    if !o.status.success() {
+        bail!(
+            "systemctl {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&o.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
+/// Install and start the unit. `system` = /etc/systemd/system (needs root), otherwise a user unit.
+pub fn install_unit(h: &Home, system: bool) -> Result<String> {
+    let exe = std::env::current_exe().context("finding my own executable")?;
+    let dir = if system {
+        PathBuf::from("/etc/systemd/system")
+    } else {
+        PathBuf::from(std::env::var("HOME").context("HOME is not set")?)
+            .join(".config/systemd/user")
+    };
+    std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::write(dir.join(UNIT_NAME), unit_text(h, &exe, system)))
+        .with_context(|| {
+            if system {
+                format!("writing {} (run as root, e.g. with sudo)", dir.display())
+            } else {
+                format!("writing {}", dir.display())
+            }
+        })?;
+    // a detached copy would fight the unit over the pidfile
+    stop(h)?;
+    systemctl(!system, &["daemon-reload"])?;
+    systemctl(!system, &["enable", "--now", UNIT_NAME])?;
+    Ok(if system {
+        "installed: starts at boot".to_string()
+    } else {
+        "installed as a user service. To start at boot without logging in, run once: sudo loginctl enable-linger $USER".to_string()
+    })
+}
+
+pub fn uninstall_unit(system: bool) -> Result<()> {
+    let _ = systemctl(!system, &["disable", "--now", UNIT_NAME]);
+    let path = if system {
+        PathBuf::from("/etc/systemd/system").join(UNIT_NAME)
+    } else {
+        PathBuf::from(std::env::var("HOME").unwrap_or_default())
+            .join(".config/systemd/user")
+            .join(UNIT_NAME)
+    };
+    let _ = std::fs::remove_file(path);
+    let _ = systemctl(!system, &["daemon-reload"]);
+    Ok(())
+}
+
+/// Is the unit enabled (user or system)? Used to tell the user whether it survives reboots.
+pub fn unit_enabled() -> bool {
+    ["--user", "--system"].iter().any(|m| {
+        std::process::Command::new("systemctl")
+            .args([m, "is-enabled", "--quiet", UNIT_NAME])
+            .status()
+            .is_ok_and(|s| s.success())
+    })
 }

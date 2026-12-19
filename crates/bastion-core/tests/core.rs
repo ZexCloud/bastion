@@ -570,3 +570,16 @@ fn renewal_window_is_a_third_of_short_lifetimes() {
     assert!(due(&h, &e, t0 + 5 * day));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn systemd_unit_runs_the_daemon_with_this_home() {
+    let h = bastion_core::Home {
+        root: "/srv/bst".into(),
+    };
+    let u = bastion_core::daemon::unit_text(&h, std::path::Path::new("/usr/bin/bastion"), false);
+    assert!(u.contains("ExecStart=/usr/bin/bastion --home /srv/bst daemon run"));
+    assert!(u.contains("WantedBy=default.target"));
+    assert!(u.contains("Restart=on-failure"));
+    let s = bastion_core::daemon::unit_text(&h, std::path::Path::new("/usr/bin/bastion"), true);
+    assert!(s.contains("WantedBy=multi-user.target"));
+}

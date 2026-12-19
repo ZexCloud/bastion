@@ -412,9 +412,10 @@ fn account(h: &Home, e: &CertEntry, c: &mut Client, new_account: &str) -> Result
         "termsOfServiceAgreed": true,
         "contact": [format!("mailto:{}", e.email)],
     });
+    // your own credentials win (an existing ZeroSSL account); ZeroSSL alone can mint some from an email
     let eab = match (e.ca.as_str(), e.eab_kid.as_str()) {
-        ("zerossl", _) => Some(zerossl_eab(&e.email)?),
         (_, k) if !k.is_empty() => Some((k.to_string(), e.eab_hmac_key.clone())),
+        ("zerossl", _) => Some(zerossl_eab(&e.email)?),
         _ => None,
     };
     if let Some((kid, hmac_key)) = eab {

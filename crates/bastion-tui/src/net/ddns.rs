@@ -38,7 +38,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             "  pid {p} · checks every {}s · keeps working when the dashboard is closed",
             app.cfg.ddns.interval_secs
         ),
-        None => "  not running: addresses are NOT being kept up to date (s starts it)".to_string(),
+        None => "  not running: addresses are NOT being kept up to date (s starts it, i runs it at boot)".to_string(),
     };
     f.render_widget(
         Paragraph::new(vec![
@@ -228,6 +228,13 @@ pub fn key(app: &mut App, k: KeyEvent) {
                     Err(e) => app.say(format!("{e:#}"), false),
                 },
             }
+            return;
+        }
+        KeyCode::Char('i') => {
+            let h = app.home.clone();
+            app.spawn("installing the systemd service", move || {
+                bastion_core::daemon::install_unit(&h, false)
+            });
             return;
         }
         KeyCode::Char('A') => return open_account(app, None),

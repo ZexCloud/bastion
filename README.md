@@ -124,3 +124,17 @@ Free HTTPS certificates through ACME with the **DNS-01 challenge**: no inbound p
 * The background process renews 30 days before expiry (or after two thirds of the lifetime for short-lived certificates) and backs off after failures. `bastion cert issue [name]` requests now, `bastion cert status` lists them.
 * In HTTP proxy, choose HTTPS = **managed cert** and put the certificate name in "Cert file"; rpxy picks the renewed files up by itself. Files live in `~/.bastion/acme/certs/<name>/` (private key mode 0600).
 * Tested end to end against Pebble (the Let's Encrypt test server) with a wildcard and with two names; the real Let's Encrypt, ZeroSSL, dynv6, DuckDNS and Cloudflare endpoints have not been exercised yet.
+
+## Running the chores at boot
+
+Dynamic DNS and certificate renewal need something that runs regularly. Pick one:
+
+* **systemd service:** `bastion daemon install` (or `i` on the DDNS tab) installs a user unit and starts it. For boot without logging in, run once `sudo loginctl enable-linger $USER`. `bastion daemon install --system` (as root) makes a system unit instead.
+* **Your own scheduler:** `bastion tick` does one pass of everything that is due and exits. Example cron line: `* * * * * bastion --home ~/.bastion tick`. Or a systemd timer that runs the same command every minute. Passes never overlap (a lock file), so mixing with the daemon is safe.
+* **Built-in fallback:** `bastion daemon start` (also started by `bastion apply`) runs a detached process. It does not survive a reboot by itself.
+
+`--home` matters if you do not use `~/.bastion`. The systemd unit is untested on a real boot; `tick` and the unit text are covered by tests.
+
+## ZeroSSL
+
+If you already have a ZeroSSL account, create EAB credentials in its dashboard (Developer section) and fill the "EAB key id" / "EAB HMAC key" fields; Bastion then uses them. Left empty, Bastion asks ZeroSSL to mint credentials for your email (this creates a ZeroSSL account for that address).

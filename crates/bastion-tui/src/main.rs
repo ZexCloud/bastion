@@ -55,6 +55,8 @@ enum Cmd {
         #[command(subcommand)]
         action: DdnsCmd,
     },
+    /// One pass of everything due (dynamic DNS, certificate renewal), then exit; for a systemd timer or cron
+    Tick,
     /// Certificates (DNS-01, wildcards)
     Cert {
         #[command(subcommand)]
@@ -74,6 +76,16 @@ enum DaemonCmd {
     Start,
     Stop,
     Status,
+    /// Run at boot under systemd (user unit; --system for /etc, needs root)
+    Install {
+        #[arg(long)]
+        system: bool,
+    },
+    /// Remove the systemd unit
+    Uninstall {
+        #[arg(long)]
+        system: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -216,11 +228,22 @@ fn main() -> Result<()> {
                     bastion_core::daemon::stop(&home)?;
                     println!("stopped");
                 }
+                DaemonCmd::Install { system } => {
+                    println!("{}", bastion_core::daemon::install_unit(&home, system)?)
+                }
+                DaemonCmd::Uninstall { system } => {
+                    bastion_core::daemon::uninstall_unit(system)?;
+                    println!("removed");
+                }
                 DaemonCmd::Status => match bastion_core::daemon::status(&home) {
                     Some(p) => println!("running (pid {p})"),
                     None => println!("stopped"),
                 },
             }
+            Ok(())
+        }
+        Some(Cmd::Tick) => {
+            bastion_core::daemon::tick(&home);
             Ok(())
         }
         Some(Cmd::Cert { action }) => {
