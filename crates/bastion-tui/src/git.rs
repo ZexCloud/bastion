@@ -53,6 +53,10 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         ])
     };
     l.push(kv("address", g.public_url(&app.cfg), accent()));
+    let lan = g.lan_urls();
+    if !lan.is_empty() {
+        l.push(kv("from LAN", lan.join("   "), accent()));
+    }
     l.push(kv(
         "sign-up",
         format!(
@@ -172,7 +176,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
                         Field::text(
                             "Address",
                             &g.host,
-                            "127.0.0.1 behind the proxy, 0.0.0.0 to listen on every interface",
+                            "0.0.0.0 = reachable from other devices (default) · 127.0.0.1 = only through the proxy on this machine · :: = IPv6 too",
                         ),
                         Field::text(
                             "Port",

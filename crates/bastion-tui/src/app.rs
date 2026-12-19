@@ -187,6 +187,9 @@ pub struct App {
     pub sel_tunnel: usize,
     // live data
     pub ifaces: Vec<netinfo::Iface>,
+    pub sys: bastion_core::sysinfo::Sys,
+    pub sys_sampler: bastion_core::sysinfo::Sampler,
+    pub sys_disks_at: Option<Instant>,
     pub rates: HashMap<String, (u64, u64)>,
     pub hist: HashMap<String, (VecDeque<u64>, VecDeque<u64>)>,
     pub listeners: Vec<netinfo::Listener>,
@@ -245,6 +248,9 @@ impl App {
             listeners: vec![],
             wg_stats: HashMap::new(),
             last_sample: Instant::now(),
+            sys: Default::default(),
+            sys_sampler: Default::default(),
+            sys_disks_at: None,
             busy: None,
         };
         a.sample();
@@ -322,6 +328,16 @@ impl App {
             }
         }
         self.ifaces = new;
+        let disks_due = self
+            .sys_disks_at
+            .is_none_or(|t| t.elapsed().as_secs() >= 10);
+        let old_disks = std::mem::take(&mut self.sys.disks);
+        self.sys = self.sys_sampler.read(disks_due);
+        if disks_due {
+            self.sys_disks_at = Some(Instant::now());
+        } else {
+            self.sys.disks = old_disks;
+        }
         // listeners are costlier (walks /proc); only needed on the overview
         if self.module == Module::Networking && self.tab == NetTab::Overview
             || self.listeners.is_empty()
@@ -497,6 +513,11 @@ impl App {
                 self.ask_quit();
                 return;
             }
+            KeyCode::Char('M') => {
+                self.cfg.ui.mem_combined = !self.cfg.ui.mem_combined;
+                self.save();
+                return;
+            }
             KeyCode::Char('T') => {
                 let cur = crate::theme::PRESETS
                     .iter()
@@ -587,7 +608,14 @@ impl App {
         .split(area);
         self.header(f, rows[0]);
         let cols = Layout::horizontal([Constraint::Length(26), Constraint::Min(20)]).split(rows[1]);
-        self.sidebar(f, cols[0]);
+        // goals keep a little spare room for future ones; the rest shows system resources
+        let goals_h = (Module::ALL.len() as u16 + 3).min(cols[0].height);
+        let side =
+            Layout::vertical([Constraint::Length(goals_h), Constraint::Min(0)]).split(cols[0]);
+        self.sidebar(f, side[0]);
+        if side[1].height >= 4 {
+            self.resources(f, side[1]);
+        }
         match self.module {
             Module::Networking => net::draw(self, f, cols[1]),
             Module::Git => crate::git::draw(self, f, cols[1]),
@@ -750,6 +778,100 @@ impl App {
             .collect();
         let mut st = ListState::default();
         f.render_stateful_widget(List::new(items).block(panel("Goals", false)), r, &mut st);
+    }
+
+    fn resources(&self, f: &mut Frame, r: Rect) {
+        let s = &self.sys;
+        let inner_w = r.width.saturating_sub(2) as usize;
+        let bar_w = inner_w.saturating_sub(5 + 1 + 11).clamp(4, 16);
+        let gb = |b: u64| {
+            let g = b as f64 / 1_073_741_824.0;
+            if g >= 100.0 {
+                format!("{g:.0}G")
+            } else if g >= 1.0 {
+                format!("{g:.1}G")
+            } else {
+                format!("{:.0}M", b as f64 / 1_048_576.0)
+            }
+        };
+        let color = |p: f64| {
+            if p >= 0.9 {
+                bad()
+            } else if p >= 0.7 {
+                warn()
+            } else {
+                good()
+            }
+        };
+        // label, bar, then the numbers on the same line when there is room
+        let row = |label: &str, frac: f64, note: String| -> Line<'static> {
+            let frac = frac.clamp(0.0, 1.0);
+            let filled = (frac * bar_w as f64).round() as usize;
+            Line::from(vec![
+                Span::styled(format!("{label:<5}"), dim()),
+                Span::styled("█".repeat(filled), Style::default().fg(color(frac))),
+                Span::styled("░".repeat(bar_w - filled), Style::default().fg(border())),
+                Span::styled(format!(" {note}"), Style::default().fg(text())),
+            ])
+        };
+        let ratio = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f64 / b as f64 };
+        let mut lines = vec![row("CPU", s.cpu, format!("{:.0}%", s.cpu * 100.0))];
+        if self.cfg.ui.mem_combined {
+            let used = s.ram_used + s.swap_used;
+            let total = s.ram_total + s.swap_total;
+            lines.push(row(
+                "Mem",
+                ratio(used, total),
+                format!("{}/{}", gb(used), gb(total)),
+            ));
+        } else {
+            lines.push(row(
+                "RAM",
+                ratio(s.ram_used, s.ram_total),
+                format!("{}/{}", gb(s.ram_used), gb(s.ram_total)),
+            ));
+            if let Some(z) = &s.zram {
+                lines.push(row(
+                    "zram",
+                    ratio(z.stored, z.size),
+                    format!("{}→{}", gb(z.stored), gb(z.ram_used)),
+                ));
+            }
+            if s.swap_total > 0 {
+                lines.push(row(
+                    "Swap",
+                    ratio(s.swap_used, s.swap_total),
+                    format!("{}/{}", gb(s.swap_used), gb(s.swap_total)),
+                ));
+            }
+        }
+        // disks only when there is height left (needs the blank line + title + rows)
+        let room = (r.height as usize).saturating_sub(2 + lines.len());
+        if room >= 2 && !s.disks.is_empty() {
+            lines.push(Line::from(Span::styled(
+                "─ disks",
+                Style::default().fg(border()),
+            )));
+            for d in s.disks.iter().take(room - 1) {
+                let name = if d.mount == "/" {
+                    "/".to_string()
+                } else {
+                    d.mount.rsplit('/').next().unwrap_or(&d.mount).to_string()
+                };
+                let name: String = name.chars().take(4).collect();
+                lines.push(row(
+                    &name,
+                    ratio(d.used, d.total),
+                    format!("{:.0}%", ratio(d.used, d.total) * 100.0),
+                ));
+            }
+        }
+        let title = if self.cfg.ui.mem_combined {
+            "Resources · M split"
+        } else {
+            "Resources · M merge"
+        };
+        f.render_widget(Paragraph::new(lines).block(panel(title, false)), r);
     }
 
     fn footer(&self, f: &mut Frame, r: Rect) {

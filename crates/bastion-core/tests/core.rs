@@ -583,3 +583,42 @@ fn systemd_unit_runs_the_daemon_with_this_home() {
     let s = bastion_core::daemon::unit_text(&h, std::path::Path::new("/usr/bin/bastion"), true);
     assert!(s.contains("WantedBy=multi-user.target"));
 }
+
+#[test]
+fn meminfo_and_swaps_parse() {
+    use bastion_core::sysinfo::{parse_meminfo, parse_swaps};
+    let (t, u, st, sf) = parse_meminfo(
+        "MemTotal:       16000000 kB\nMemFree:         1000000 kB\nMemAvailable:   12000000 kB\nSwapTotal:       4000000 kB\nSwapFree:        3000000 kB\n",
+    );
+    assert_eq!(t, 16_000_000 * 1024);
+    assert_eq!(u, 4_000_000 * 1024);
+    assert_eq!((st, sf), (4_000_000 * 1024, 3_000_000 * 1024));
+    let s = parse_swaps(
+        "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n/dev/zram0                              partition\t8000000\t\t1000000\t\t100\n/swapfile                               file\t\t2000000\t\t0\t\t-2\n",
+    );
+    assert_eq!(s.len(), 2);
+    assert_eq!(
+        s[0],
+        ("/dev/zram0".to_string(), 8_000_000 * 1024, 1_000_000 * 1024)
+    );
+}
+
+#[test]
+fn empty_proxies_refuse_to_start_with_advice_and_girust_listens_everywhere() {
+    use bastion_core::service::Service;
+    let cfg = bastion_core::Config::default();
+    assert!(
+        Service::Rpxy
+            .nothing_to_serve(&cfg)
+            .unwrap()
+            .contains("HTTP proxy")
+    );
+    assert!(
+        Service::RpxyL4
+            .nothing_to_serve(&cfg)
+            .unwrap()
+            .contains("L4 proxy")
+    );
+    assert!(Service::Girust.nothing_to_serve(&cfg).is_none());
+    assert_eq!(cfg.girust.host, "0.0.0.0");
+}

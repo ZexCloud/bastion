@@ -34,7 +34,7 @@ pub struct GirustConfig {
 impl Default for GirustConfig {
     fn default() -> Self {
         Self {
-            host: "127.0.0.1".into(),
+            host: "0.0.0.0".into(),
             port: 3000,
             data_dir: String::new(),
             signup: "closed".into(),
@@ -91,6 +91,30 @@ impl GirustConfig {
             h => h,
         };
         format!("http://{host}:{}", self.port)
+    }
+
+    /// Addresses other devices can use when girust listens on every interface.
+    pub fn lan_urls(&self) -> Vec<String> {
+        if !matches!(self.host.as_str(), "0.0.0.0" | "::" | "[::]") {
+            return vec![];
+        }
+        let mut v = vec![];
+        for i in crate::netinfo::interfaces() {
+            let skip = i.name == "lo"
+                || i.name.starts_with("veth")
+                || i.name.starts_with("br-")
+                || i.name.starts_with("docker")
+                || i.name.starts_with("virbr");
+            if skip || i.state != "UP" && i.state != "UNKNOWN" {
+                continue;
+            }
+            for a in &i.addrs {
+                if let Some(ip) = a.split('/').next().filter(|ip| !ip.contains(':')) {
+                    v.push(format!("http://{ip}:{}", self.port));
+                }
+            }
+        }
+        v
     }
 
     /// Address users should use: the proxied domain if there is one.

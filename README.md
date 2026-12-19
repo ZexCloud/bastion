@@ -138,3 +138,11 @@ Dynamic DNS and certificate renewal need something that runs regularly. Pick one
 ## ZeroSSL
 
 If you already have a ZeroSSL account, create EAB credentials in its dashboard (Developer section) and fill the "EAB key id" / "EAB HMAC key" fields; Bastion then uses them. Left empty, Bastion asks ZeroSSL to mint credentials for your email (this creates a ZeroSSL account for that address).
+
+## Sidebar resources
+
+Under the goals list, the sidebar shows CPU (whole machine, not per core), **RAM**, **zram** (data stored → real RAM it takes) and **Swap** (real disks only; zram swap is not counted twice), then your disks if there is height left. `M` merges RAM and swap into one bar. RAM "used" does not count cache the kernel can drop. Disks with the same device mounted twice (btrfs subvolumes) show once.
+
+## Git host reachability
+
+girust listens on `0.0.0.0` by default so you can open it from another device; the Git screen lists the LAN addresses (`from LAN`). Choose `127.0.0.1` in its settings if it should only be reachable through the proxy. Existing installs that already saved `127.0.0.1` keep it until you change it.

@@ -39,6 +39,9 @@ pub struct UiConfig {
     pub interfaces: IfaceView,
     #[serde(default)]
     pub ports: PortView,
+    /// Sidebar: one combined memory bar instead of RAM / zram / swap separately.
+    #[serde(default)]
+    pub mem_combined: bool,
 }
 
 impl Default for UiConfig {
@@ -48,6 +51,7 @@ impl Default for UiConfig {
             colors: BTreeMap::new(),
             interfaces: IfaceView::default(),
             ports: PortView::default(),
+            mem_combined: false,
         }
     }
 }

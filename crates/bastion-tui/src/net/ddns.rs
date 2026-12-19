@@ -487,16 +487,44 @@ pub fn submit_entry(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<(
         }
     }
     app.save();
-    if daemon::status(&app.home).is_none() {
-        app.say(
-            "saved · press s to start the background process that keeps it updated",
-            true,
+    // update right away so you see at once whether the provider accepts it
+    let name = match idx {
+        Some(i) => app.cfg.ddns.entries[i].name.clone(),
+        None => app
+            .cfg
+            .ddns
+            .entries
+            .last()
+            .map(|e| e.name.clone())
+            .unwrap_or_default(),
+    };
+    if let Some(e) = app
+        .cfg
+        .ddns
+        .entries
+        .iter()
+        .find(|e| e.name == name && e.enabled)
+        .cloned()
+    {
+        let (h, cfg, running) = (
+            app.home.clone(),
+            app.cfg.clone(),
+            daemon::status(&app.home).is_some(),
         );
-    } else {
-        app.say(
-            "saved · the background process picks it up within seconds",
-            true,
-        );
+        app.spawn("updating DNS", move || {
+            let mut st = ddns::load_state(&h);
+            let s = ddns::run_entry(&h, &cfg, &e, true, &mut st);
+            let tail = if running {
+                ""
+            } else {
+                " (the background process is NOT running: press s, or it will not be kept up to date)"
+            };
+            if s.ok {
+                Ok(format!("{}: {}{tail}", e.name, s.message))
+            } else {
+                Err(anyhow::anyhow!("{}: {}{tail}", e.name, s.message))
+            }
+        });
     }
     Ok(())
 }

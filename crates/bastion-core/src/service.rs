@@ -173,6 +173,19 @@ impl Service {
         Ok(p)
     }
 
+    /// These programs exit at once when their config has no entries, so say what to do instead.
+    pub fn nothing_to_serve(self, cfg: &Config) -> Option<&'static str> {
+        match self {
+            Self::Rpxy if cfg.proxy.apps.is_empty() => Some(
+                "rpxy needs at least one site to serve. Add one on the HTTP proxy tab (press a), then start it.",
+            ),
+            Self::RpxyL4 if cfg.l4.routes.is_empty() => Some(
+                "rpxy-l4 needs at least one route. Add one on the L4 proxy tab (press a), then start it.",
+            ),
+            _ => None,
+        }
+    }
+
     pub fn start(self, h: &Home, cfg: &Config) -> Result<u32> {
         if let Status::Running(p) = self.status(h) {
             return Ok(p);
@@ -183,6 +196,9 @@ impl Service {
                 self.id()
             )
         };
+        if let Some(why) = self.nothing_to_serve(cfg) {
+            bail!("{why}");
+        }
         let conf = self.write_config(h, cfg)?;
         let log = std::fs::OpenOptions::new()
             .create(true)
