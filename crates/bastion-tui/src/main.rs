@@ -45,11 +45,38 @@ enum Cmd {
     /// Install a service: `girust` downloads the newest release, `girust-git` builds it from source
     /// (same for rpxy, rpxy-l4, hickory-dns)
     Install { service: String },
+    /// The background process for dynamic DNS (and renewals): run | start | stop | status
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonCmd,
+    },
+    /// Dynamic DNS from the command line
+    Ddns {
+        #[command(subcommand)]
+        action: DdnsCmd,
+    },
     /// Add a command as a tab in the embedded terminal, e.g. `bastion addon add btop btop`
     Addon {
         #[command(subcommand)]
         action: AddonCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum DaemonCmd {
+    /// Run in the foreground (what `start` launches)
+    Run,
+    Start,
+    Stop,
+    Status,
+}
+
+#[derive(Subcommand)]
+enum DdnsCmd {
+    /// Update every entry now, even if nothing changed
+    Update,
+    /// Show the last result of every entry
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -119,6 +146,12 @@ fn main() -> Result<()> {
                     }
                 );
             }
+            if bastion_core::daemon::has_work(&cfg) {
+                match bastion_core::daemon::start(&home) {
+                    Ok(p) => println!("background process: running (pid {p})"),
+                    Err(e) => println!("background process: {e:#}"),
+                }
+            }
             for i in &cfg.wireguard.interfaces {
                 if !i.is_up() {
                     match i
@@ -157,6 +190,47 @@ fn main() -> Result<()> {
                 );
             };
             println!("{}", s.install(&home, src)?);
+            Ok(())
+        }
+        Some(Cmd::Daemon { action }) => {
+            match action {
+                DaemonCmd::Run => bastion_core::daemon::run(&home)?,
+                DaemonCmd::Start => println!(
+                    "background process running (pid {})",
+                    bastion_core::daemon::start(&home)?
+                ),
+                DaemonCmd::Stop => {
+                    bastion_core::daemon::stop(&home)?;
+                    println!("stopped");
+                }
+                DaemonCmd::Status => match bastion_core::daemon::status(&home) {
+                    Some(p) => println!("running (pid {p})"),
+                    None => println!("stopped"),
+                },
+            }
+            Ok(())
+        }
+        Some(Cmd::Ddns { action }) => {
+            match action {
+                DdnsCmd::Update => {
+                    let n = bastion_core::ddns::run_due(&home, &cfg, true);
+                    println!("{n} entr{} updated", if n == 1 { "y" } else { "ies" });
+                }
+                DdnsCmd::Status => {}
+            }
+            let st = bastion_core::ddns::load_state(&home);
+            for e in &cfg.ddns.entries {
+                match st.get(&e.name) {
+                    Some(s) => println!(
+                        "{:<14} {:<28} {} {}",
+                        e.name,
+                        e.host,
+                        if s.ok { "ok    " } else { "FAILED" },
+                        s.message
+                    ),
+                    None => println!("{:<14} {:<28} not run yet", e.name, e.host),
+                }
+            }
             Ok(())
         }
         Some(Cmd::Addon { action }) => {

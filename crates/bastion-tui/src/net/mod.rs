@@ -1,3 +1,4 @@
+mod ddns;
 mod dns;
 mod l4;
 mod ns;
@@ -42,6 +43,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         NetTab::Wireguard => wg::draw(app, f, rows[1]),
         NetTab::Dns => dns::draw(app, f, rows[1]),
         NetTab::Nameserver => ns::draw(app, f, rows[1]),
+        NetTab::Ddns => ddns::draw(app, f, rows[1]),
     }
 }
 
@@ -57,7 +59,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
             app.tab = NetTab::ALL[((idx + n - 1) % n) as usize];
             return;
         }
-        KeyCode::Char(c @ '1'..='6') => {
+        KeyCode::Char(c @ '1'..='7') => {
             app.tab = NetTab::ALL[c as usize - '1' as usize];
             return;
         }
@@ -70,6 +72,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         NetTab::Wireguard => wg::key(app, k),
         NetTab::Dns => dns::key(app, k),
         NetTab::Nameserver => ns::key(app, k),
+        NetTab::Ddns => ddns::key(app, k),
     }
 }
 
@@ -85,6 +88,9 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::NsZone => ns::submit_zone(app, form),
         FormId::NsRecord(z, r) => ns::submit_record(app, *z, *r, form),
         FormId::NsSettings => ns::submit_settings(app, form),
+        FormId::DdnsAccount(i) => ddns::submit_account(app, *i, form),
+        FormId::DdnsEntry(i) => ddns::submit_entry(app, *i, form),
+        FormId::DdnsSettings => ddns::submit_settings(app, form),
         FormId::IfaceFilter => overview::submit_filter(app, form),
         FormId::ThemeColors => submit_theme_colors(app, form),
         FormId::GitSettings => crate::git::submit_settings(app, form),
@@ -129,6 +135,33 @@ pub fn run_action(app: &mut App, a: Action) {
             }
             ns::applied(app);
         }
+        Action::DeleteAccount(i) => {
+            if i < app.cfg.dns_accounts.len() {
+                let name = app.cfg.dns_accounts.remove(i).name;
+                let used = app
+                    .cfg
+                    .ddns
+                    .entries
+                    .iter()
+                    .filter(|e| e.account == name)
+                    .count();
+                app.save();
+                app.say(
+                    if used > 0 {
+                        format!("account removed; {used} hostname(s) still point at it and will fail until you pick another")
+                    } else {
+                        "account removed".to_string()
+                    },
+                    used == 0,
+                );
+            }
+        }
+        Action::DeleteDdns(i) => {
+            if i < app.cfg.ddns.entries.len() {
+                app.cfg.ddns.entries.remove(i);
+                app.save();
+            }
+        }
         Action::Quit => app.quit = true,
         Action::DeletePeer(i, p) => {
             if let Some(ifc) = app.cfg.wireguard.interfaces.get_mut(i) {
@@ -151,6 +184,8 @@ fn clamp(app: &mut App) {
         });
     }
     fix(&mut app.sel_app, app.cfg.proxy.apps.len());
+    fix(&mut app.sel_ddns, app.cfg.ddns.entries.len());
+    fix(&mut app.sel_acct, app.cfg.dns_accounts.len());
     fix(&mut app.sel_zone, app.cfg.nameserver.zones.len());
     let z = app.sel_zone.selected().unwrap_or(0);
     fix(

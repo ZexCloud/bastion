@@ -376,3 +376,59 @@ fn ui_config_roundtrips_with_defaults() {
     let back = toml::to_string_pretty(&cfg).unwrap();
     assert!(back.contains("family = \"v4\""));
 }
+
+#[test]
+fn dns_accounts_and_ddns_roundtrip_through_toml() {
+    use bastion_core::{ddns::V6Mode, dnsprov::Provider};
+    let cfg: bastion_core::Config = toml::from_str(
+        r#"
+[[dns_accounts]]
+name = "home"
+provider = "dynv6"
+token = "abc"
+
+[[dns_accounts]]
+name = "mine"
+provider = "command"
+command = "echo hi"
+
+[ddns]
+interval_secs = 120
+ip_lookup_url = "https://example.org/ip"
+
+[[ddns.entries]]
+name = "main"
+host = "x.dynv6.net"
+account = "home"
+ipv4 = true
+ipv6 = "prefix"
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        cfg.dns_accounts[0].kind,
+        Provider::Dynv6 {
+            token: "abc".into()
+        }
+    );
+    assert_eq!(cfg.ddns.entries[0].ipv6, V6Mode::Prefix);
+    assert!(cfg.ddns.entries[0].enabled);
+    let back: bastion_core::Config =
+        toml::from_str(&toml::to_string_pretty(&cfg).unwrap()).unwrap();
+    assert_eq!(
+        back.dns_accounts[1].kind,
+        Provider::Command {
+            command: "echo hi".into()
+        }
+    );
+    assert_eq!(back.ddns.interval_secs, 120);
+    assert!(cfg.ddns.entries[0].validate().is_ok());
+}
+
+#[test]
+fn ipv6_network_math() {
+    use bastion_core::netinfo::network_of;
+    let ip: std::net::Ipv6Addr = "2a02:12ab:34c:ef:1234:5678:9abc:def0".parse().unwrap();
+    assert_eq!(network_of(ip, 64), "2a02:12ab:34c:ef::/64");
+    assert_eq!(network_of(ip, 56), "2a02:12ab:34c::/56");
+}

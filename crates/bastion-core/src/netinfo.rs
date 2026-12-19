@@ -323,3 +323,53 @@ pub fn group_listeners(ls: &[Listener], fam: Family, exposed_only: bool) -> Vec<
     rows.sort_by_key(|r| (r.port, r.proto));
     rows
 }
+
+/// A stable, public IPv6 address from `/proc/net/if_inet6`: global scope, not temporary
+/// (privacy), deprecated, tentative or unique-local. `iface = None` looks at every real
+/// interface and skips docker/veth/bridge devices.
+pub fn global_ipv6(iface: Option<&str>) -> Option<(Ipv6Addr, u8, String)> {
+    let s = std::fs::read_to_string("/proc/net/if_inet6").ok()?;
+    for l in s.lines() {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        if f.len() < 6 || f[0].len() != 32 {
+            continue;
+        }
+        let name = f[5];
+        let match_iface = match iface {
+            Some(w) => w == name,
+            None => {
+                name != "lo"
+                    && !name.starts_with("veth")
+                    && !name.starts_with("br-")
+                    && !name.starts_with("docker")
+                    && !name.starts_with("virbr")
+            }
+        };
+        let prefix = u8::from_str_radix(f[2], 16).ok()?;
+        let scope = u8::from_str_radix(f[3], 16).ok()?;
+        let flags = u8::from_str_radix(f[4], 16).ok()?;
+        if !match_iface || scope != 0 || flags & (0x01 | 0x08 | 0x20 | 0x40) != 0 {
+            continue;
+        }
+        let mut b = [0u8; 16];
+        for (i, byte) in b.iter_mut().enumerate() {
+            *byte = u8::from_str_radix(&f[0][i * 2..i * 2 + 2], 16).ok()?;
+        }
+        let ip = Ipv6Addr::from(b);
+        if b[0] & 0xfe == 0xfc {
+            continue; // unique-local, not reachable from the internet
+        }
+        return Some((ip, prefix, name.to_string()));
+    }
+    None
+}
+
+/// `2a02:1234:5678:9a00::/64` for an address and its prefix length.
+pub fn network_of(ip: Ipv6Addr, prefix: u8) -> String {
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u128::MAX << (128 - prefix.min(128) as u32)
+    };
+    format!("{}/{prefix}", Ipv6Addr::from(u128::from(ip) & mask))
+}

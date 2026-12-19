@@ -1,3 +1,5 @@
+use crate::ddns::DdnsConfig;
+use crate::dnsprov::Account;
 use crate::girust::GirustConfig;
 use crate::nameserver::NsConfig;
 use crate::ui::UiConfig;
@@ -36,6 +38,11 @@ pub struct Config {
     pub girust: GirustConfig,
     #[serde(default)]
     pub ui: UiConfig,
+    /// Accounts at DNS providers, shared by dynamic DNS and DNS-01 certificates.
+    #[serde(default)]
+    pub dns_accounts: Vec<Account>,
+    #[serde(default)]
+    pub ddns: DdnsConfig,
     #[serde(default, rename = "addon")]
     pub addons: Vec<Addon>,
 }

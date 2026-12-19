@@ -104,3 +104,12 @@ Every pre-release carries, next to the tarballs:
 * `PKGBUILD` (installs the prebuilt release, x86_64 and aarch64) and `PKGBUILD-git` (package `bastion-git`, builds the newest commit from source).
 
 The packages hold static binaries (`bastion` and `bst`) and have no dependencies. The Arch `.pkg.tar.zst` is assembled without Arch tools, so it has no `.MTREE`.
+
+## Dynamic DNS (Networking tab 7)
+
+Keeps hostnames pointed at this machine when your home address changes (home ISP, CG-NAT with IPv6).
+
+* **Accounts** are defined once: dynv6, DuckDNS, Cloudflare, or your own: a **URL** (HTTP GET with `{host} {ipv4} {ipv6} {prefix}`) or a **command** (any script; it gets `BASTION_ACTION` = `update` | `txt-set` | `txt-clear`, `BASTION_HOST`, `BASTION_IPV4`, `BASTION_IPV6`, `BASTION_IPV6_PREFIX`, `BASTION_TXT_NAME`, `BASTION_TXT_VALUE`).
+* **Hostnames** choose what to publish: IPv4, the machine's IPv6 address, or only the /64 **prefix** (dynv6 then combines it with the host ID/MAC you set up there). IPv6 comes from a stable public address on the chosen interface (temporary/privacy addresses are skipped).
+* **Background process** (`s`, or `bastion daemon start`, started by `bastion apply` when entries exist) keeps checking while the dashboard is closed and only contacts the provider when something changed. `bastion ddns update` forces an update; `bastion ddns status` shows the last results.
+* Tokens are stored in `bastion.toml` (mode 0600). dynv6 and DuckDNS detect the IPv4 address themselves; for other providers Bastion asks the IPv4 lookup URL in the settings (`p`).

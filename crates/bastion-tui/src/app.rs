@@ -71,15 +71,17 @@ pub enum NetTab {
     Wireguard,
     Dns,
     Nameserver,
+    Ddns,
 }
 impl NetTab {
-    pub const ALL: [NetTab; 6] = [
+    pub const ALL: [NetTab; 7] = [
         Self::Overview,
         Self::Proxy,
         Self::L4,
         Self::Wireguard,
         Self::Dns,
         Self::Nameserver,
+        Self::Ddns,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -89,6 +91,7 @@ impl NetTab {
             Self::Wireguard => "WireGuard",
             Self::Dns => "DNS resolver",
             Self::Nameserver => "DNS server",
+            Self::Ddns => "Dynamic DNS",
         }
     }
 }
@@ -111,6 +114,9 @@ pub enum FormId {
     GitPromote,
     IfaceFilter,
     ThemeColors,
+    DdnsAccount(Option<usize>),
+    DdnsEntry(Option<usize>),
+    DdnsSettings,
 }
 
 #[derive(Clone)]
@@ -121,6 +127,8 @@ pub enum Action {
     DeletePeer(usize, usize),
     DeleteZone(usize),
     DeleteRecord(usize, usize),
+    DeleteAccount(usize),
+    DeleteDdns(usize),
     Quit,
 }
 
@@ -161,6 +169,9 @@ pub struct App {
     pub sel_preset: TableState,
     pub sel_zone: TableState,
     pub sel_rec: TableState,
+    pub sel_ddns: TableState,
+    pub sel_acct: TableState,
+    pub ddns_state: bastion_core::ddns::State,
     /// girust's answer to "do you still need first-run setup?", refreshed while the Git goal is open
     pub git_inst: Option<bastion_core::girust::Instance>,
     pub git_polled: Instant,
@@ -212,6 +223,9 @@ impl App {
             sel_preset: sel(),
             sel_zone: sel(),
             sel_rec: sel(),
+            sel_ddns: sel(),
+            sel_acct: sel(),
+            ddns_state: Default::default(),
             git_inst: None,
             iface_grep: grep,
             tunnels: vec![],
@@ -321,6 +335,9 @@ impl App {
                 let st = bastion_core::wg::peer_stats(&n);
                 self.wg_stats.insert(n, st);
             }
+        }
+        if self.module == Module::Networking && self.tab == NetTab::Ddns {
+            self.ddns_state = bastion_core::ddns::load_state(&self.home);
         }
         if self.module == Module::Networking
             && matches!(self.tab, NetTab::Wireguard | NetTab::Overview)
