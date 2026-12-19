@@ -129,7 +129,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bastion"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "bastion-core",
@@ -138,11 +138,12 @@ dependencies = [
  "portable-pty",
  "ratatui",
  "tui-term",
+ "zeroize",
 ]
 
 [[package]]
 name = "bastion-core"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -158,6 +159,7 @@ dependencies = [
  "toml",
  "x25519-dalek",
  "x509-cert",
+ "zeroize",
 ]
 
 [[package]]

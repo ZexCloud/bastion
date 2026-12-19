@@ -38,3 +38,33 @@ pub fn submit(app: &mut App, f: &mut Form) -> Result<()> {
     });
     Ok(())
 }
+
+/// Start the install in the background.
+pub fn run(app: &mut App, u: Box<selfupdate::Update>, how: selfupdate::Priv) {
+    let h = app.home.clone();
+    app.spawn("updating Bastion", move || selfupdate::apply(&h, &u, how));
+}
+
+/// The popup: Bastion's folder belongs to root, so ask for the sudo password.
+pub fn ask_password(app: &mut App, u: Box<selfupdate::Update>) {
+    app.modal = Modal::Form(
+        FormId::Sudo(u),
+        Form::new(
+            "sudo password",
+            vec![Field::secret(
+                "Password",
+                "Bastion lives in a folder only root can write. Used once for sudo, never saved",
+            )],
+        ),
+    );
+}
+
+pub fn submit_password(app: &mut App, u: &selfupdate::Update, f: &mut Form) -> Result<()> {
+    use zeroize::Zeroize;
+    let pw = zeroize::Zeroizing::new(f.get(0).to_string());
+    f.fields[0].value.zeroize();
+    anyhow::ensure!(!pw.is_empty(), "type your password");
+    selfupdate::check_password(&pw)?;
+    run(app, Box::new(u.clone()), selfupdate::Priv::Password(pw));
+    Ok(())
+}

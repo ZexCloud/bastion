@@ -126,6 +126,8 @@ pub enum FormId {
     Cert(Option<usize>),
     Port(Option<usize>),
     Updates,
+    /// the sudo password, asked for when the update has to write a root-owned folder
+    Sudo(Box<bastion_core::selfupdate::Update>),
 }
 
 #[derive(Clone)]

@@ -121,14 +121,93 @@ pub fn check(prereleases: bool) -> Result<Option<Update>> {
     Ok(found)
 }
 
-/// Download, verify and swap in the new program(s). Returns what happened.
-pub fn apply(h: &Home, u: &Update) -> Result<String> {
-    use std::os::unix::fs::PermissionsExt;
+/// How the new files get into a folder that may belong to root.
+pub enum Priv {
+    /// write them ourselves
+    Direct,
+    /// `sudo -S`, with the password fed through stdin (never on a command line)
+    Password(zeroize::Zeroizing<String>),
+    /// plain `sudo`, which asks on the terminal (command line use)
+    Tty,
+    /// `sudo -n`: works when sudo needs no password
+    NoPrompt,
+}
+
+/// What it takes to replace the installed program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// we can write the folder
+    Direct,
+    /// sudo works without a password
+    Passwordless,
+    /// sudo will want a password
+    NeedsPassword,
+    /// the folder is not ours and there is no sudo
+    NoSudo,
+}
+
+fn install_dir() -> Result<std::path::PathBuf> {
     let exe = std::fs::canonicalize(std::env::current_exe()?)?;
-    let dir = exe
+    Ok(exe
         .parent()
         .context("cannot find where Bastion is installed")?
-        .to_path_buf();
+        .to_path_buf())
+}
+
+fn sudo_ok(args: &[&str]) -> bool {
+    Command::new("sudo")
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+pub fn access() -> Access {
+    let Ok(dir) = install_dir() else {
+        return Access::Direct;
+    };
+    let probe = dir.join(format!(".bastion-write-test-{}", std::process::id()));
+    if std::fs::File::create(&probe).is_ok() {
+        let _ = std::fs::remove_file(&probe);
+        return Access::Direct;
+    }
+    if Command::new("sudo").arg("-V").output().is_err() {
+        return Access::NoSudo;
+    }
+    if sudo_ok(&["-n", "true"]) {
+        Access::Passwordless
+    } else {
+        Access::NeedsPassword
+    }
+}
+
+/// Is this the user's sudo password? (Also starts sudo's own short "remember me" window.)
+pub fn check_password(pw: &str) -> Result<()> {
+    use std::io::Write;
+    let mut c = Command::new("sudo")
+        .args(["-S", "-p", "", "-v"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .context("could not start sudo")?;
+    if let Some(mut i) = c.stdin.take() {
+        let _ = writeln!(i, "{pw}");
+    }
+    if c.wait()?.success() {
+        Ok(())
+    } else {
+        bail!("that did not work: wrong password, or this account may not use sudo")
+    }
+}
+
+/// Download, verify and swap in the new program(s). Returns what happened.
+pub fn apply(h: &Home, u: &Update, how: Priv) -> Result<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = install_dir()?;
+    let exe = std::fs::canonicalize(std::env::current_exe()?)?;
     let work = h.root.join("build").join("bastion-self");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
@@ -175,7 +254,8 @@ pub fn apply(h: &Home, u: &Update) -> Result<String> {
             names.push(n.to_string());
         }
     }
-    let mut done = vec![];
+    // (new file, where it goes)
+    let mut files: Vec<(std::path::PathBuf, std::path::PathBuf)> = vec![];
     for n in &names {
         // a renamed copy (e.g. bastion-old) is replaced by the `bastion` program
         let src_name = if matches!(n.as_str(), "bastion" | "bst") {
@@ -186,21 +266,27 @@ pub fn apply(h: &Home, u: &Update) -> Result<String> {
         let Some(src) = find_file(&out, src_name) else {
             bail!("{} does not contain '{src_name}'", u.asset);
         };
-        let tmp = dir.join(format!(".{n}.update"));
-        let put = (|| -> std::io::Result<()> {
-            std::fs::copy(&src, &tmp)?;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
-            std::fs::rename(&tmp, dir.join(n))
-        })();
-        if let Err(e) = put {
-            let _ = std::fs::remove_file(&tmp);
-            bail!(
-                "cannot write {}: {e}. If Bastion came from pacman or apt, update it the same way \
-                 (or run this as root); otherwise check the folder's permissions",
-                dir.join(n).display()
-            );
+        files.push((src, dir.join(n)));
+    }
+    match how {
+        Priv::Direct => {
+            for (src, dest) in &files {
+                let tmp = dest.with_file_name(format!(
+                    ".{}.update",
+                    dest.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                let put = (|| -> std::io::Result<()> {
+                    std::fs::copy(src, &tmp)?;
+                    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+                    std::fs::rename(&tmp, dest)
+                })();
+                if let Err(e) = put {
+                    let _ = std::fs::remove_file(&tmp);
+                    bail!("cannot write {}: {e}", dest.display());
+                }
+            }
         }
-        done.push(n.clone());
+        how => sudo_install(&files, how)?,
     }
     let _ = std::fs::remove_dir_all(&work);
     // the background process runs the old code until it is restarted
@@ -216,6 +302,55 @@ pub fn apply(h: &Home, u: &Update) -> Result<String> {
         "updated {} to {} (checksum ok): {}{extra}. Restart the dashboard to use it; services keep running",
         u.current,
         u.tag,
-        done.join(", ")
+        names.join(", ")
     ))
+}
+
+/// One sudo call that copies every file next to its destination and renames it into place.
+/// The paths are passed as arguments to a fixed script, never spliced into it.
+fn sudo_install(files: &[(std::path::PathBuf, std::path::PathBuf)], how: Priv) -> Result<()> {
+    use std::io::Write;
+    let mut c = Command::new("sudo");
+    match &how {
+        Priv::Password(_) => {
+            c.args(["-S", "-p", ""]);
+        }
+        Priv::NoPrompt => {
+            c.arg("-n");
+        }
+        _ => {}
+    }
+    c.args([
+        "--",
+        "sh",
+        "-c",
+        r#"set -e; while [ "$#" -gt 1 ]; do install -m 0755 "$1" "$2.update" && mv -f "$2.update" "$2"; shift 2; done"#,
+        "bastion-update",
+    ]);
+    for (s, d) in files {
+        c.arg(s).arg(d);
+    }
+    let pw = matches!(how, Priv::Password(_));
+    if pw {
+        c.stdin(std::process::Stdio::piped());
+    } else if !matches!(how, Priv::Tty) {
+        c.stdin(std::process::Stdio::null());
+    }
+    c.stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    if matches!(how, Priv::Tty) {
+        c.stderr(std::process::Stdio::inherit());
+    }
+    let mut child = c.spawn().context("could not start sudo")?;
+    if let Priv::Password(p) = &how
+        && let Some(mut i) = child.stdin.take()
+    {
+        let _ = writeln!(i, "{}", p.as_str());
+    }
+    let o = child.wait_with_output()?;
+    if !o.status.success() {
+        let err = String::from_utf8_lossy(&o.stderr);
+        bail!("installing with sudo failed: {}", err.trim());
+    }
+    Ok(())
 }

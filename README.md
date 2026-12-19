@@ -172,5 +172,5 @@ Entries that cannot work (port already used, a port the proxies own, no hostname
 
 * **Stable releases only by default.** Turn on pre-releases in the `U` form, or `bastion update --prereleases on` (`off` to go back); `--pre` includes them for one run only.
 * `bastion update --check` only says whether something newer exists. `--force` reinstalls even if it is not newer.
-* It replaces the program that is running, so it needs write access to that folder. If Bastion came from pacman or apt (`/usr/bin`), run it as root or update through the package manager, otherwise the package database no longer matches the files.
+* It replaces the program that is running, so it needs write access to that folder. When the folder belongs to root (e.g. `/usr/bin`), the dashboard pops up a **sudo password** box (the command line lets sudo ask on the terminal). The password is checked with `sudo -v`, handed to a single `sudo -S` call through stdin (never on a command line), wiped from memory afterwards and never saved; with passwordless sudo no box appears. Without sudo, run Bastion as root. If Bastion came from pacman or apt, the package database no longer matches the files afterwards; prefer updating through the package manager there.
 * Nothing is contacted until you ask.

@@ -334,7 +334,21 @@ fn main() -> Result<()> {
                 }
                 return Ok(());
             }
-            println!("{}", bastion_core::selfupdate::apply(&home, &u)?);
+            use bastion_core::selfupdate::{Access, Priv, access};
+            let how = match access() {
+                Access::Direct => Priv::Direct,
+                Access::Passwordless => Priv::NoPrompt,
+                Access::NeedsPassword => {
+                    println!(
+                        "Bastion is installed in a folder you cannot write; sudo will ask for your password."
+                    );
+                    Priv::Tty
+                }
+                Access::NoSudo => anyhow::bail!(
+                    "Bastion's folder needs root and sudo is not installed: run this as root"
+                ),
+            };
+            println!("{}", bastion_core::selfupdate::apply(&home, &u, how)?);
             Ok(())
         }
         Some(Cmd::Ports { action }) => {

@@ -98,6 +98,7 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::DdnsEntry(i) => ddns::submit_entry(app, *i, form),
         FormId::Cert(i) => certs::submit(app, *i, form),
         FormId::Updates => crate::updates::submit(app, form),
+        FormId::Sudo(u) => crate::updates::submit_password(app, u, form),
         FormId::Port(i) => ports::submit(app, *i, form),
         FormId::DdnsSettings => ddns::submit_settings(app, form),
         FormId::IfaceFilter => overview::submit_filter(app, form),
@@ -188,10 +189,16 @@ pub fn run_action(app: &mut App, a: Action) {
             }
         }
         Action::SelfUpdate(u) => {
-            let h = app.home.clone();
-            app.spawn("updating Bastion", move || {
-                bastion_core::selfupdate::apply(&h, &u)
-            });
+            use bastion_core::selfupdate::{Access, Priv};
+            match bastion_core::selfupdate::access() {
+                Access::Direct => crate::updates::run(app, u, Priv::Direct),
+                Access::Passwordless => crate::updates::run(app, u, Priv::NoPrompt),
+                Access::NeedsPassword => crate::updates::ask_password(app, u),
+                Access::NoSudo => app.say(
+                    "Bastion's folder needs root and sudo is not installed: run Bastion as root to update",
+                    false,
+                ),
+            }
         }
         Action::Quit => app.quit = true,
         Action::DeletePeer(i, p) => {

@@ -14,6 +14,7 @@ name = "bst"
 path = "src/main.rs"
 
 [dependencies]
+zeroize = "1"
 anyhow = "1.0.105"
 bastion-core = { path = "../bastion-core" }
 clap = { version = "4.6.10", features = ["derive"] }
