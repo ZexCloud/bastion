@@ -20,6 +20,7 @@ pub mod netinfo;
 pub mod paths;
 pub mod ports;
 pub mod proxy;
+pub mod selfupdate;
 pub mod service;
 pub mod sysinfo;
 pub mod tunnels;

@@ -97,6 +97,7 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::DdnsAccount(i) => ddns::submit_account(app, *i, form),
         FormId::DdnsEntry(i) => ddns::submit_entry(app, *i, form),
         FormId::Cert(i) => certs::submit(app, *i, form),
+        FormId::Updates => crate::updates::submit(app, form),
         FormId::Port(i) => ports::submit(app, *i, form),
         FormId::DdnsSettings => ddns::submit_settings(app, form),
         FormId::IfaceFilter => overview::submit_filter(app, form),
@@ -185,6 +186,12 @@ pub fn run_action(app: &mut App, a: Action) {
                 app.cfg.ddns.entries.remove(i);
                 app.save();
             }
+        }
+        Action::SelfUpdate(u) => {
+            let h = app.home.clone();
+            app.spawn("updating Bastion", move || {
+                bastion_core::selfupdate::apply(&h, &u)
+            });
         }
         Action::Quit => app.quit = true,
         Action::DeletePeer(i, p) => {

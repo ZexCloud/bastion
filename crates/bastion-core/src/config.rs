@@ -41,6 +41,9 @@ pub struct Config {
     pub girust: GirustConfig,
     #[serde(default)]
     pub ui: UiConfig,
+    /// Self-update settings.
+    #[serde(default)]
+    pub update: crate::selfupdate::UpdateConfig,
     /// Accounts at DNS providers, shared by dynamic DNS and DNS-01 certificates.
     #[serde(default)]
     pub dns_accounts: Vec<Account>,

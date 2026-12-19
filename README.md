@@ -165,3 +165,12 @@ The HTTP and L4 tabs are the **manual** mode: you write sites and routes yoursel
 | `tcp` on the HTTPS port + hostname | `host:port` | an SNI route in the main L4 proxy (needs **In front** on the L4 tab) |
 
 Entries that cannot work (port already used, a port the proxies own, no hostname for a web entry, ...) are shown in red with the reason and are skipped; the rest still apply. Keys: `a` add, `e` edit, `d` delete, `space` on/off, `r` apply now. From the shell: `bastion ports` lists them, `bastion ports sync` applies them, and `bastion apply` does it at boot. Ports below 1024 need root (or `setcap cap_net_bind_service=+ep` on rpxy-l4).
+
+## Updating Bastion itself
+
+`bastion update` (or `U` in the dashboard) downloads the newest release from GitHub, checks it against the release's `SHA256SUMS`, and swaps it in (both `bastion` and `bst`). Running services are not touched; the background process is restarted so it runs the new code; restart the dashboard to use the new version.
+
+* **Stable releases only by default.** Turn on pre-releases in the `U` form, or `bastion update --prereleases on` (`off` to go back); `--pre` includes them for one run only.
+* `bastion update --check` only says whether something newer exists. `--force` reinstalls even if it is not newer.
+* It replaces the program that is running, so it needs write access to that folder. If Bastion came from pacman or apt (`/usr/bin`), run it as root or update through the package manager, otherwise the package database no longer matches the files.
+* Nothing is contacted until you ask.

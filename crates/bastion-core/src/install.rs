@@ -118,7 +118,7 @@ pub fn pick_asset(releases: &Value, arch: &str, id: &str, prerelease_ok: bool) -
 }
 
 /// Run a command without letting it draw over the dashboard; errors carry its stderr tail.
-fn run(cmd: &mut Command, what: &str) -> Result<String> {
+pub(crate) fn run(cmd: &mut Command, what: &str) -> Result<String> {
     let out = cmd
         .stdin(Stdio::null())
         .output()
@@ -326,7 +326,7 @@ pub fn is_program(file: &str, id: &str) -> bool {
     file == id || (file.starts_with(&format!("{id}-")) && !file.contains('.'))
 }
 
-fn sha256_hex(p: &Path) -> Result<String> {
+pub(crate) fn sha256_hex(p: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
     let mut f = std::fs::File::open(p)?;
     let mut h = Sha256::new();
@@ -334,7 +334,7 @@ fn sha256_hex(p: &Path) -> Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
     for e in std::fs::read_dir(dir).ok()?.flatten() {
         let p = e.path();
         if p.is_dir() {

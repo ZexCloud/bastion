@@ -4,6 +4,7 @@ mod git;
 mod net;
 mod term;
 mod theme;
+mod updates;
 
 use anyhow::Result;
 use bastion_core::{
@@ -61,6 +62,21 @@ enum Cmd {
     Cert {
         #[command(subcommand)]
         action: CertCmd,
+    },
+    /// Update Bastion from its GitHub releases (stable only unless pre-releases are switched on)
+    Update {
+        /// only say whether a newer version exists
+        #[arg(long)]
+        check: bool,
+        /// include pre-releases for this run
+        #[arg(long)]
+        pre: bool,
+        /// install even if it is not newer (repair or go back to the newest release)
+        #[arg(long)]
+        force: bool,
+        /// remember the choice: on | off
+        #[arg(long, value_name = "on|off")]
+        prereleases: Option<String>,
     },
     /// The Ports tab from the command line: list the entries, or `sync` to open/close what they ask for
     Ports {
@@ -273,6 +289,52 @@ fn main() -> Result<()> {
                     None => println!("stopped"),
                 },
             }
+            Ok(())
+        }
+        Some(Cmd::Update {
+            check,
+            pre,
+            force,
+            prereleases,
+        }) => {
+            if let Some(v) = prereleases {
+                cfg.update.prereleases = match v.as_str() {
+                    "on" | "true" | "yes" => true,
+                    "off" | "false" | "no" => false,
+                    _ => anyhow::bail!("--prereleases takes on or off"),
+                };
+                cfg.save(&home)?;
+                println!(
+                    "pre-releases are now {}",
+                    if cfg.update.prereleases { "on" } else { "off" }
+                );
+            }
+            let with_pre = pre || cfg.update.prereleases;
+            let Some(u) = bastion_core::selfupdate::check(with_pre)? else {
+                println!("no release published for this CPU yet");
+                return Ok(());
+            };
+            println!(
+                "installed {} · newest {}{}",
+                u.current,
+                u.tag,
+                if with_pre {
+                    " (pre-releases included)"
+                } else {
+                    ""
+                }
+            );
+            if !u.newer && !force {
+                println!("already up to date");
+                return Ok(());
+            }
+            if check {
+                if u.newer {
+                    println!("update available: run `bastion update`");
+                }
+                return Ok(());
+            }
+            println!("{}", bastion_core::selfupdate::apply(&home, &u)?);
             Ok(())
         }
         Some(Cmd::Ports { action }) => {

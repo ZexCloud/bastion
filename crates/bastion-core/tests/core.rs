@@ -771,3 +771,36 @@ fn ports_become_sites_instances_and_sni_routes() {
     let back: bastion_core::Config = toml::from_str(&t).unwrap();
     assert_eq!(back.ports.len(), cfg.ports.len());
 }
+
+#[test]
+fn self_update_picks_by_channel_and_compares_versions() {
+    use bastion_core::selfupdate::{choose, is_newer, sum_for};
+    assert!(is_newer("v0.10.0", "0.9.9") && is_newer("v1.0", "0.9.0"));
+    assert!(!is_newer("v0.9.0", "0.9.0") && !is_newer("v0.8.2", "0.9.0"));
+    let rel = |tag: &str, pre: bool| {
+        serde_json::json!({
+            "tag_name": tag, "prerelease": pre, "draft": false,
+            "assets": [
+                {"name": format!("bastion-{tag}-linux-x86_64.tar.gz"), "browser_download_url": format!("https://example.test/dl/{tag}/bastion-{tag}-linux-x86_64.tar.gz")},
+                {"name": format!("bastion-{tag}-linux-aarch64.tar.gz"), "browser_download_url": format!("https://example.test/dl/{tag}/bastion-{tag}-linux-aarch64.tar.gz")},
+                {"name": "SHA256SUMS", "browser_download_url": format!("https://example.test/dl/{tag}/SHA256SUMS")},
+            ]
+        })
+    };
+    let all = serde_json::json!([rel("v0.9.1", true), rel("v0.9.0", false)]);
+    let stable = choose(&all, "x86_64", "0.8.0", false).unwrap();
+    assert_eq!(stable.tag, "v0.9.0");
+    let pre = choose(&all, "aarch64", "0.9.0", true).unwrap();
+    assert_eq!(pre.tag, "v0.9.1");
+    assert!(pre.newer && pre.asset.contains("aarch64"));
+    assert_eq!(pre.sums_url, "https://example.test/dl/v0.9.1/SHA256SUMS");
+    assert!(!choose(&all, "x86_64", "0.9.0", false).unwrap().newer);
+    assert_eq!(
+        sum_for(
+            "AB12  bastion-a.tar.gz\ncd34 *bastion-b.tar.gz\n",
+            "bastion-b.tar.gz"
+        )
+        .as_deref(),
+        Some("cd34")
+    );
+}

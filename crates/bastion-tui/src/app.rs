@@ -125,6 +125,7 @@ pub enum FormId {
     DdnsSettings,
     Cert(Option<usize>),
     Port(Option<usize>),
+    Updates,
 }
 
 #[derive(Clone)]
@@ -139,6 +140,7 @@ pub enum Action {
     DeleteDdns(usize),
     DeleteCert(usize),
     DeletePort(usize),
+    SelfUpdate(Box<bastion_core::selfupdate::Update>),
     Quit,
 }
 
@@ -209,6 +211,8 @@ pub struct App {
 pub enum Job {
     Done(String),
     Failed(String),
+    /// the answer to "is there a newer Bastion?"
+    Update(Option<Box<bastion_core::selfupdate::Update>>),
 }
 
 impl App {
@@ -305,6 +309,28 @@ impl App {
             match j {
                 Job::Done(s) => self.say(s, true),
                 Job::Failed(s) => self.say(s, false),
+                Job::Update(None) => self.say("no release published for this CPU yet", false),
+                Job::Update(Some(u)) if !u.newer => self.say(
+                    format!(
+                        "Bastion {} is the newest {}",
+                        u.current,
+                        if self.cfg.update.prereleases {
+                            "version"
+                        } else {
+                            "stable release"
+                        }
+                    ),
+                    true,
+                ),
+                Job::Update(Some(u)) => {
+                    self.modal = Modal::Confirm(
+                        format!(
+                            "Update Bastion {} → {}? It is checked against SHA256SUMS first; services keep running.",
+                            u.current, u.tag
+                        ),
+                        Action::SelfUpdate(u),
+                    )
+                }
             }
         }
         if self.last_sample.elapsed().as_millis() >= 1000 {
@@ -523,6 +549,10 @@ impl App {
             KeyCode::Char('M') => {
                 self.cfg.ui.mem_combined = !self.cfg.ui.mem_combined;
                 self.save();
+                return;
+            }
+            KeyCode::Char('U') => {
+                crate::updates::open(self);
                 return;
             }
             KeyCode::Char('T') => {
@@ -905,7 +935,12 @@ impl App {
                     r,
                 );
             }
-            let mut h = vec![("F1-F6", "goals"), ("Tab/⇧Tab", "goal"), ("T", "theme")];
+            let mut h = vec![
+                ("F1-F6", "goals"),
+                ("Tab/⇧Tab", "goal"),
+                ("T", "theme"),
+                ("U", "updates"),
+            ];
             if self.module == Module::Networking {
                 h.push(("←/→", "section"));
                 h.push(("↑/↓", "select"));
