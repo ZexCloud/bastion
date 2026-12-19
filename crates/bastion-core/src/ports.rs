@@ -1,0 +1,548 @@
+//! The "Ports" layer: say "public port X goes to host:port Y" and Bastion works out the proxying.
+//!
+//! * `web` entries become HTTP-proxy sites (rpxy), with a managed certificate when one covers the name.
+//! * `tcp` / `udp` / `tcp+udp` entries get their own rpxy-l4 instance on that public port (one process per
+//!   port, because rpxy-l4 listens on a single port).
+//! * A `tcp` entry with a hostname on the public HTTPS port becomes an SNI route in the main L4 proxy
+//!   (needs "In front").
+//!
+//! Everything here is generated from `Config.ports`; the manual proxy tabs stay as they are and the
+//! generated parts are merged in at render time, so nothing is ever written into the manual lists.
+
+use crate::{
+    acme,
+    config::Config,
+    l4::{L4Config, Proto, Route},
+    paths::Home,
+    proxy::{App, ProxyConfig, Tls, Upstream, q},
+    service::{Service, Status},
+};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    #[default]
+    Web,
+    Tcp,
+    Udp,
+    Both,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 4] = [Kind::Web, Kind::Tcp, Kind::Udp, Kind::Both];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Tcp => "tcp",
+            Self::Udp => "udp",
+            Self::Both => "tcp+udp",
+        }
+    }
+    pub fn parse(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.as_str() == s.trim())
+            .unwrap_or_default()
+    }
+    fn tcp(self) -> bool {
+        matches!(self, Self::Tcp | Self::Both)
+    }
+    fn udp(self) -> bool {
+        matches!(self, Self::Udp | Self::Both)
+    }
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Expose {
+    pub name: String,
+    #[serde(default)]
+    pub kind: Kind,
+    /// Public port. Ignored for `web` (those share the HTTP proxy's ports).
+    #[serde(default)]
+    pub public_port: u16,
+    /// Where it goes: `host:port`.
+    pub target: String,
+    /// `web`: the site name. `tcp` on the public HTTPS port: the TLS server name to match.
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+
+/// What a single entry turned into.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Disabled,
+    Bad(String),
+    /// Served by the HTTP proxy; `https` = a certificate was found.
+    Web {
+        https: bool,
+    },
+    /// Served by its own L4 instance on this port.
+    Port(u16),
+    /// An SNI route inside the main L4 proxy.
+    Shared,
+}
+
+/// One rpxy-l4 process for one public port.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Instance {
+    pub port: u16,
+    pub tcp: Option<String>,
+    pub udp: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    pub verdicts: Vec<Verdict>,
+    pub apps: Vec<App>,
+    pub routes: Vec<Route>,
+    pub instances: Vec<Instance>,
+}
+
+fn split_target(t: &str) -> Option<(&str, u16)> {
+    let (h, p) = t.trim().rsplit_once(':')?;
+    let p = p.parse::<u16>().ok().filter(|p| *p != 0)?;
+    (!h.trim().is_empty()).then_some((h, p))
+}
+
+fn slug(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+/// Work out what the entries need. Never fails: a broken entry is reported in its verdict and skipped.
+pub fn plan(h: &Home, cfg: &Config) -> Plan {
+    let mut p = Plan::default();
+    let mut names: Vec<String> = vec![];
+    let mut hosts: Vec<String> = cfg
+        .proxy
+        .apps
+        .iter()
+        .map(|a| a.server_name.to_lowercase())
+        .collect();
+    let mut sni: Vec<String> = cfg
+        .l4
+        .routes
+        .iter()
+        .flat_map(|r| r.server_names.iter().map(|s| s.to_lowercase()))
+        .collect();
+    let mut inst: BTreeMap<u16, Instance> = BTreeMap::new();
+    // ports that belong to the proxies themselves
+    let mut reserved: Vec<(u16, &str)> = vec![
+        (cfg.proxy.listen_port, "the HTTP proxy's port"),
+        (cfg.proxy.listen_port_tls, "the HTTPS port"),
+    ];
+    if cfg.l4.front {
+        reserved.push((cfg.l4.rpxy_port, "the HTTP proxy's internal HTTPS port"));
+    } else if !cfg.l4.routes.is_empty() {
+        reserved.push((cfg.l4.listen_port, "the L4 proxy's port"));
+    }
+    for e in &cfg.ports {
+        let v = (|| -> Result<Verdict, String> {
+            if !e.enabled {
+                return Ok(Verdict::Disabled);
+            }
+            if e.name.trim().is_empty() {
+                return Err("needs a name".into());
+            }
+            let k = slug(&e.name);
+            if names.contains(&k) {
+                return Err("another entry has this name".into());
+            }
+            names.push(k.clone());
+            if split_target(&e.target).is_none() {
+                return Err(format!("target '{}' must look like host:port", e.target));
+            }
+            let host = e.hostname.trim().to_lowercase();
+            if e.kind == Kind::Web {
+                if host.is_empty() {
+                    return Err("a web entry needs a hostname".into());
+                }
+                if hosts.contains(&host) {
+                    return Err(format!("the name {host} is already used by another site"));
+                }
+                hosts.push(host.clone());
+                let cert = cfg.certs.iter().find(|c| {
+                    c.enabled
+                        && c.covers(&host)
+                        && acme::meta(h, c).is_some_and(|m| m.ok && m.not_after > 0)
+                });
+                p.apps.push(App {
+                    name: format!("auto-{k}"),
+                    server_name: host,
+                    upstreams: vec![Upstream {
+                        location: e.target.trim().to_string(),
+                        tls: false,
+                    }],
+                    load_balance: Default::default(),
+                    tls: cert.map_or(Tls::Off, |c| Tls::Managed {
+                        cert: c.name.clone(),
+                    }),
+                    https_redirection: true,
+                });
+                return Ok(Verdict::Web {
+                    https: cert.is_some(),
+                });
+            }
+            if e.public_port == 0 {
+                return Err("needs a public port".into());
+            }
+            // sharing the public HTTPS port by TLS server name
+            if e.public_port == cfg.proxy.listen_port_tls && !host.is_empty() && e.kind == Kind::Tcp
+            {
+                if !cfg.l4.front {
+                    return Err(format!(
+                        "port {} is held by the HTTP proxy: turn on 'In front' on the L4 tab to share it by name",
+                        e.public_port
+                    ));
+                }
+                if sni.contains(&host) {
+                    return Err(format!("the name {host} already has an L4 route"));
+                }
+                sni.push(host.clone());
+                p.routes.push(Route {
+                    name: format!("auto-{k}"),
+                    protocol: Proto::Tls,
+                    targets: vec![e.target.trim().to_string()],
+                    load_balance: Default::default(),
+                    server_names: vec![host],
+                    alpn: vec![],
+                });
+                return Ok(Verdict::Shared);
+            }
+            if let Some((_, why)) = reserved.iter().find(|(r, _)| *r == e.public_port) {
+                return Err(format!("port {} is {why}", e.public_port));
+            }
+            let slot = inst.entry(e.public_port).or_insert(Instance {
+                port: e.public_port,
+                tcp: None,
+                udp: None,
+            });
+            let t = e.target.trim().to_string();
+            if e.kind.tcp() {
+                if slot.tcp.is_some() {
+                    return Err(format!(
+                        "tcp port {} is already taken by another entry",
+                        e.public_port
+                    ));
+                }
+                slot.tcp = Some(t.clone());
+            }
+            if e.kind.udp() {
+                if slot.udp.is_some() {
+                    return Err(format!(
+                        "udp port {} is already taken by another entry",
+                        e.public_port
+                    ));
+                }
+                slot.udp = Some(t);
+            }
+            Ok(Verdict::Port(e.public_port))
+        })();
+        p.verdicts.push(v.unwrap_or_else(Verdict::Bad));
+    }
+    p.instances = inst.into_values().collect();
+    p
+}
+
+/// The HTTP proxy config including the generated sites.
+pub fn effective_proxy(h: &Home, cfg: &Config) -> ProxyConfig {
+    let mut c = cfg.proxy.clone();
+    c.apps.extend(plan(h, cfg).apps);
+    c
+}
+
+/// The main L4 proxy config including generated SNI routes.
+pub fn effective_l4(h: &Home, cfg: &Config) -> L4Config {
+    let mut c = cfg.l4.clone();
+    c.routes.extend(plan(h, cfg).routes);
+    c
+}
+
+impl Instance {
+    pub fn render(&self) -> String {
+        let mut o =
+            String::from("# Generated by Bastion (Ports). Edit in the dashboard, not here.\n");
+        let _ = writeln!(o, "listen_port = {}\nlisten_ipv6 = true", self.port);
+        if let Some(t) = &self.tcp {
+            let _ = writeln!(o, "tcp_target = [{}]", q(t));
+        }
+        if let Some(t) = &self.udp {
+            let _ = writeln!(o, "udp_target = [{}]", q(t));
+        }
+        o.push_str("\n[protocols]\n");
+        o
+    }
+    pub fn transports(&self) -> &'static str {
+        match (self.tcp.is_some(), self.udp.is_some()) {
+            (true, true) => "tcp+udp",
+            (true, false) => "tcp",
+            _ => "udp",
+        }
+    }
+    fn config_path(&self, h: &Home) -> PathBuf {
+        inst_config(h, self.port)
+    }
+}
+
+fn inst_config(h: &Home, port: u16) -> PathBuf {
+    h.run_dir().join(format!("rpxy-l4-{port}.toml"))
+}
+fn inst_pid(h: &Home, port: u16) -> PathBuf {
+    h.run_dir().join(format!("rpxy-l4-{port}.pid"))
+}
+pub fn inst_log(h: &Home, port: u16) -> PathBuf {
+    h.log_dir().join(format!("rpxy-l4-{port}.log"))
+}
+
+pub fn instance_status(h: &Home, port: u16) -> Status {
+    let Ok(s) = std::fs::read_to_string(inst_pid(h, port)) else {
+        return Status::Stopped;
+    };
+    let Ok(pid) = s.trim().parse::<u32>() else {
+        return Status::Stopped;
+    };
+    let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+    let zombie = stat.rsplit(") ").next().is_some_and(|r| r.starts_with('Z'));
+    if !zombie && String::from_utf8_lossy(&cmd).contains("rpxy-l4") {
+        Status::Running(pid)
+    } else {
+        Status::Stopped
+    }
+}
+
+/// Last lines of an instance's log.
+pub fn instance_log(h: &Home, port: u16, n: usize) -> Vec<String> {
+    let s = std::fs::read_to_string(inst_log(h, port)).unwrap_or_default();
+    let l: Vec<String> = s.lines().map(crate::service::strip_ansi).collect();
+    l[l.len().saturating_sub(n)..].to_vec()
+}
+
+/// Is something else already listening here? A plain bind test (nothing is sent).
+pub fn port_problem(port: u16, udp: bool) -> Option<String> {
+    use std::io::ErrorKind::*;
+    let r = if udp {
+        std::net::UdpSocket::bind(("0.0.0.0", port)).map(drop)
+    } else {
+        std::net::TcpListener::bind(("0.0.0.0", port)).map(drop)
+    };
+    match r {
+        Ok(()) => None,
+        Err(e) if e.kind() == AddrInUse => Some(format!(
+            "port {port}/{} is already used by another program",
+            if udp { "udp" } else { "tcp" }
+        )),
+        Err(e) if e.kind() == PermissionDenied => Some(format!(
+            "port {port} is below 1024: run Bastion as root, or give rpxy-l4 the right (sudo setcap cap_net_bind_service=+ep <path of rpxy-l4>)"
+        )),
+        Err(e) => Some(format!("port {port}: {e}")),
+    }
+}
+
+fn start_instance(h: &Home, i: &Instance) -> Result<u32> {
+    if let Status::Running(p) = instance_status(h, i.port) {
+        return Ok(p);
+    }
+    let Some(bin) = Service::RpxyL4.binary(h) else {
+        bail!("rpxy-l4 is not installed (L4 proxy tab, i)")
+    };
+    for udp in [false, true] {
+        if (udp && i.udp.is_some() || !udp && i.tcp.is_some())
+            && let Some(m) = port_problem(i.port, udp)
+        {
+            bail!("{m}");
+        }
+    }
+    let conf = i.config_path(h);
+    std::fs::write(&conf, i.render()).with_context(|| format!("writing {}", conf.display()))?;
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(inst_log(h, i.port))?;
+    use std::os::unix::process::CommandExt;
+    let mut child = std::process::Command::new(bin)
+        .arg("--config")
+        .arg(&conf)
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .process_group(0)
+        .spawn()
+        .context("starting rpxy-l4")?;
+    let pid = child.id();
+    std::fs::write(inst_pid(h, i.port), pid.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    if instance_status(h, i.port) == Status::Stopped {
+        bail!(
+            "rpxy-l4 on port {} exited at once:\n{}",
+            i.port,
+            instance_log(h, i.port, 4).join("\n")
+        );
+    }
+    Ok(pid)
+}
+
+fn stop_instance(h: &Home, port: u16) {
+    use nix::{
+        sys::signal::{Signal, kill},
+        unistd::Pid,
+    };
+    if let Status::Running(pid) = instance_status(h, port) {
+        let p = Pid::from_raw(pid as i32);
+        let _ = kill(p, Signal::SIGTERM);
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if instance_status(h, port) == Status::Stopped {
+                break;
+            }
+        }
+        if instance_status(h, port) != Status::Stopped {
+            let _ = kill(p, Signal::SIGKILL);
+        }
+    }
+    let _ = std::fs::remove_file(inst_pid(h, port));
+    let _ = std::fs::remove_file(inst_config(h, port));
+}
+
+/// Public ports that have an instance pidfile (running or left over).
+fn known_ports(h: &Home) -> Vec<u16> {
+    let mut v: Vec<u16> = std::fs::read_dir(h.run_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.strip_prefix("rpxy-l4-")?
+                .strip_suffix(".pid")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    v.sort_unstable();
+    v
+}
+
+/// Bring the running proxies in line with the entries: start what is needed, reload what runs,
+/// stop what is no longer wanted. Returns one line per thing that happened or went wrong.
+pub fn sync(h: &Home, cfg: &Config) -> (bool, Vec<String>) {
+    let p = plan(h, cfg);
+    let mut out = vec![];
+    let mut ok = true;
+    for (e, v) in cfg.ports.iter().zip(&p.verdicts) {
+        if let Verdict::Bad(m) = v {
+            ok = false;
+            out.push(format!("{}: {m}", e.name));
+        }
+    }
+    let wanted: Vec<u16> = p.instances.iter().map(|i| i.port).collect();
+    for i in &p.instances {
+        let was = matches!(instance_status(h, i.port), Status::Running(_));
+        match start_instance(h, i) {
+            Ok(pid) if !was => out.push(format!(
+                "port {} ({}) is open, rpxy-l4 pid {pid}",
+                i.port,
+                i.transports()
+            )),
+            Ok(_) => {
+                // running: rpxy-l4 reloads this file by itself
+                let _ = std::fs::write(i.config_path(h), i.render());
+            }
+            Err(e) => {
+                ok = false;
+                out.push(format!("port {}: {e:#}", i.port))
+            }
+        }
+    }
+    for port in known_ports(h) {
+        if !wanted.contains(&port) {
+            stop_instance(h, port);
+            out.push(format!("port {port} closed"));
+        }
+    }
+    for (svc, needed) in [
+        (Service::Rpxy, !p.apps.is_empty()),
+        (Service::RpxyL4, !p.routes.is_empty()),
+    ] {
+        let running = matches!(svc.status(h), Status::Running(_));
+        if let Some(why) = svc.nothing_to_serve(h, cfg) {
+            if running {
+                let _ = svc.stop(h);
+                out.push(format!("{} stopped: {why}", svc.id()));
+            }
+        } else if running {
+            if let Err(e) = svc.write_config(h, cfg) {
+                ok = false;
+                out.push(format!("{}: {e:#}", svc.id()));
+            }
+        } else if needed {
+            match svc.start(h, cfg) {
+                Ok(pid) => out.push(format!("{} started, pid {pid}", svc.id())),
+                Err(e) => {
+                    ok = false;
+                    out.push(format!("{}: {e:#}", svc.id()))
+                }
+            }
+        }
+    }
+    (ok, out)
+}
+
+/// One line per entry for `bastion ports`.
+pub fn describe(h: &Home, cfg: &Config) -> Vec<String> {
+    let p = plan(h, cfg);
+    cfg.ports
+        .iter()
+        .zip(&p.verdicts)
+        .map(|(e, v)| {
+            let state = match v {
+                Verdict::Disabled => "off".to_string(),
+                Verdict::Bad(m) => format!("not applied: {m}"),
+                Verdict::Web { https } => format!(
+                    "{} via the HTTP proxy ({})",
+                    if *https { "https" } else { "http" },
+                    status_word(Service::Rpxy.status(h))
+                ),
+                Verdict::Port(port) => format!(
+                    "rpxy-l4 on :{port} ({})",
+                    status_word(instance_status(h, *port))
+                ),
+                Verdict::Shared => format!(
+                    "SNI route in the L4 proxy ({})",
+                    status_word(Service::RpxyL4.status(h))
+                ),
+            };
+            format!(
+                "{:<14} {:<8} -> {:<24} {state}",
+                e.name,
+                e.kind.as_str(),
+                e.target
+            )
+        })
+        .collect()
+}
+
+fn status_word(s: Status) -> &'static str {
+    match s {
+        Status::Running(_) => "running",
+        Status::Stopped => "stopped",
+    }
+}

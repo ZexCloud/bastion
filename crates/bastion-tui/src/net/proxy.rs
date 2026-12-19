@@ -11,20 +11,29 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     ])
     .split(r);
     let p = &app.cfg.proxy;
-    let extra = vec![Span::styled(
-        if app.cfg.l4.front {
-            format!(
-                "   public :{} http · :{} https internal (the public :{} is held by the L4 proxy)",
-                p.listen_port, app.cfg.l4.rpxy_port, p.listen_port_tls
-            )
-        } else {
-            format!(
-                "   public :{} http · :{} https (the L4 proxy is not in front)",
-                p.listen_port, p.listen_port_tls
-            )
-        },
-        dim(),
-    )];
+    let auto = bastion_core::ports::plan(&app.home, &app.cfg).apps.len();
+    let auto_note = if auto > 0 {
+        format!(" · +{auto} site(s) from the Ports tab (automatic)")
+    } else {
+        String::new()
+    };
+    let extra = vec![
+        Span::styled(
+            if app.cfg.l4.front {
+                format!(
+                    "   public :{} http · :{} https internal (the public :{} is held by the L4 proxy)",
+                    p.listen_port, app.cfg.l4.rpxy_port, p.listen_port_tls
+                )
+            } else {
+                format!(
+                    "   public :{} http · :{} https (the L4 proxy is not in front)",
+                    p.listen_port, p.listen_port_tls
+                )
+            },
+            dim(),
+        ),
+        Span::styled(auto_note, dim()),
+    ];
     f.render_widget(svc_card(app, Service::Rpxy, extra), rows[0]);
 
     let head = Row::new(

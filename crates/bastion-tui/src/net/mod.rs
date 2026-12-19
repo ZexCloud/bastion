@@ -4,6 +4,7 @@ mod dns;
 mod l4;
 mod ns;
 mod overview;
+mod ports;
 mod proxy;
 mod wg;
 
@@ -39,6 +40,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     );
     match app.tab {
         NetTab::Overview => overview::draw(app, f, rows[1]),
+        NetTab::Ports => ports::draw(app, f, rows[1]),
         NetTab::Proxy => proxy::draw(app, f, rows[1]),
         NetTab::L4 => l4::draw(app, f, rows[1]),
         NetTab::Wireguard => wg::draw(app, f, rows[1]),
@@ -61,7 +63,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
             app.tab = NetTab::ALL[((idx + n - 1) % n) as usize];
             return;
         }
-        KeyCode::Char(c @ '1'..='8') => {
+        KeyCode::Char(c @ '1'..='9') => {
             app.tab = NetTab::ALL[c as usize - '1' as usize];
             return;
         }
@@ -69,6 +71,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
     }
     match app.tab {
         NetTab::Overview => overview::key(app, k),
+        NetTab::Ports => ports::key(app, k),
         NetTab::Proxy => proxy::key(app, k),
         NetTab::L4 => l4::key(app, k),
         NetTab::Wireguard => wg::key(app, k),
@@ -94,6 +97,7 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::DdnsAccount(i) => ddns::submit_account(app, *i, form),
         FormId::DdnsEntry(i) => ddns::submit_entry(app, *i, form),
         FormId::Cert(i) => certs::submit(app, *i, form),
+        FormId::Port(i) => ports::submit(app, *i, form),
         FormId::DdnsSettings => ddns::submit_settings(app, form),
         FormId::IfaceFilter => overview::submit_filter(app, form),
         FormId::ThemeColors => submit_theme_colors(app, form),
@@ -170,6 +174,12 @@ pub fn run_action(app: &mut App, a: Action) {
                 }
             }
         }
+        Action::DeletePort(i) => {
+            if i < app.cfg.ports.len() {
+                app.cfg.ports.remove(i);
+                ports::apply(app, "closed");
+            }
+        }
         Action::DeleteDdns(i) => {
             if i < app.cfg.ddns.entries.len() {
                 app.cfg.ddns.entries.remove(i);
@@ -201,6 +211,7 @@ fn clamp(app: &mut App) {
     fix(&mut app.sel_ddns, app.cfg.ddns.entries.len());
     fix(&mut app.sel_acct, app.cfg.dns_accounts.len());
     fix(&mut app.sel_cert, app.cfg.certs.len());
+    fix(&mut app.sel_port, app.cfg.ports.len());
     fix(&mut app.sel_zone, app.cfg.nameserver.zones.len());
     let z = app.sel_zone.selected().unwrap_or(0);
     fix(

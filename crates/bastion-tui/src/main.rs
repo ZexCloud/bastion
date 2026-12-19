@@ -62,11 +62,24 @@ enum Cmd {
         #[command(subcommand)]
         action: CertCmd,
     },
+    /// The Ports tab from the command line: list the entries, or `sync` to open/close what they ask for
+    Ports {
+        #[command(subcommand)]
+        action: Option<PortsCmd>,
+    },
     /// Add a command as a tab in the embedded terminal, e.g. `bastion addon add btop btop`
     Addon {
         #[command(subcommand)]
         action: AddonCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum PortsCmd {
+    /// Show every entry and what it turned into (default)
+    List,
+    /// Start, reload and stop proxies so they match the entries
+    Sync,
 }
 
 #[derive(Subcommand)]
@@ -142,6 +155,17 @@ fn main() -> Result<()> {
                     ),
                 }
             }
+            for i in bastion_core::ports::plan(&home, &cfg).instances {
+                println!(
+                    "{:<8} {} (port {})",
+                    "rpxy-l4",
+                    match bastion_core::ports::instance_status(&home, i.port) {
+                        Status::Running(p) => format!("running (pid {p})"),
+                        Status::Stopped => "stopped".to_string(),
+                    },
+                    i.port
+                );
+            }
             for i in &cfg.wireguard.interfaces {
                 println!(
                     "{:<8} {} ({} peers)",
@@ -153,7 +177,8 @@ fn main() -> Result<()> {
             Ok(())
         }
         Some(Cmd::Apply) => {
-            if !cfg.proxy.apps.is_empty() {
+            let px = bastion_core::ports::effective_proxy(&home, &cfg);
+            if !px.apps.is_empty() {
                 println!(
                     "rpxy: {}",
                     match Service::Rpxy.start(&home, &cfg) {
@@ -162,7 +187,11 @@ fn main() -> Result<()> {
                     }
                 );
             }
-            if !cfg.l4.routes.is_empty() || cfg.l4.front {
+            if !bastion_core::ports::effective_l4(&home, &cfg)
+                .routes
+                .is_empty()
+                || cfg.l4.front
+            {
                 println!(
                     "rpxy-l4: {}",
                     match Service::RpxyL4.start(&home, &cfg) {
@@ -170,6 +199,10 @@ fn main() -> Result<()> {
                         Err(e) => format!("{e:#}"),
                     }
                 );
+            }
+            let (_, lines) = bastion_core::ports::sync(&home, &cfg);
+            for l in lines {
+                println!("ports: {l}");
             }
             if bastion_core::daemon::has_work(&cfg) {
                 match bastion_core::daemon::start(&home) {
@@ -239,6 +272,28 @@ fn main() -> Result<()> {
                     Some(p) => println!("running (pid {p})"),
                     None => println!("stopped"),
                 },
+            }
+            Ok(())
+        }
+        Some(Cmd::Ports { action }) => {
+            if matches!(action, Some(PortsCmd::Sync)) {
+                let (ok, lines) = bastion_core::ports::sync(&home, &cfg);
+                for l in &lines {
+                    println!("{l}");
+                }
+                if lines.is_empty() {
+                    println!("nothing to change");
+                }
+                if !ok {
+                    std::process::exit(1);
+                }
+            }
+            let d = bastion_core::ports::describe(&home, &cfg);
+            if d.is_empty() {
+                println!("no entries; add one on the Ports tab");
+            }
+            for l in d {
+                println!("{l}");
             }
             Ok(())
         }

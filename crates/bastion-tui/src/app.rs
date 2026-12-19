@@ -66,6 +66,7 @@ impl Module {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum NetTab {
     Overview,
+    Ports,
     Proxy,
     L4,
     Wireguard,
@@ -75,8 +76,9 @@ pub enum NetTab {
     Certs,
 }
 impl NetTab {
-    pub const ALL: [NetTab; 8] = [
+    pub const ALL: [NetTab; 9] = [
         Self::Overview,
+        Self::Ports,
         Self::Proxy,
         Self::L4,
         Self::Wireguard,
@@ -88,6 +90,7 @@ impl NetTab {
     pub fn title(self) -> &'static str {
         match self {
             Self::Overview => "Overview",
+            Self::Ports => "Ports",
             Self::Proxy => "HTTP proxy",
             Self::L4 => "L4 proxy",
             Self::Wireguard => "WireGuard",
@@ -121,6 +124,7 @@ pub enum FormId {
     DdnsEntry(Option<usize>),
     DdnsSettings,
     Cert(Option<usize>),
+    Port(Option<usize>),
 }
 
 #[derive(Clone)]
@@ -134,6 +138,7 @@ pub enum Action {
     DeleteAccount(usize),
     DeleteDdns(usize),
     DeleteCert(usize),
+    DeletePort(usize),
     Quit,
 }
 
@@ -177,6 +182,7 @@ pub struct App {
     pub sel_ddns: TableState,
     pub sel_acct: TableState,
     pub sel_cert: TableState,
+    pub sel_port: TableState,
     pub ddns_state: bastion_core::ddns::State,
     /// girust's answer to "do you still need first-run setup?", refreshed while the Git goal is open
     pub git_inst: Option<bastion_core::girust::Instance>,
@@ -235,6 +241,7 @@ impl App {
             sel_ddns: sel(),
             sel_acct: sel(),
             sel_cert: sel(),
+            sel_port: sel(),
             ddns_state: Default::default(),
             git_inst: None,
             iface_grep: grep,

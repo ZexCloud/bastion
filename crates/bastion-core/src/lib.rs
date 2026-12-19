@@ -18,6 +18,7 @@ pub mod l4;
 pub mod nameserver;
 pub mod netinfo;
 pub mod paths;
+pub mod ports;
 pub mod proxy;
 pub mod service;
 pub mod sysinfo;

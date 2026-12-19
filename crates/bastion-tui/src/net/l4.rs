@@ -27,6 +27,18 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         },
         dim(),
     )];
+    let pl = bastion_core::ports::plan(&app.home, &app.cfg);
+    let mut extra = extra;
+    if !pl.routes.is_empty() || !pl.instances.is_empty() {
+        extra.push(Span::styled(
+            format!(
+                " · Ports tab: +{} name route(s), {} extra port(s) with their own process",
+                pl.routes.len(),
+                pl.instances.len()
+            ),
+            dim(),
+        ));
+    }
     f.render_widget(svc_card(app, Service::RpxyL4, extra), rows[0]);
 
     let head = Row::new(

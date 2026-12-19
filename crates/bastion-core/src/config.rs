@@ -28,6 +28,9 @@ pub struct Config {
     pub proxy: ProxyConfig,
     #[serde(default)]
     pub l4: L4Config,
+    /// "Open this port" entries; Bastion derives the proxy setup from them.
+    #[serde(default)]
+    pub ports: Vec<crate::ports::Expose>,
     #[serde(default)]
     pub wireguard: WgConfig,
     #[serde(default)]

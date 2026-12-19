@@ -606,20 +606,21 @@ fn meminfo_and_swaps_parse() {
 #[test]
 fn empty_proxies_refuse_to_start_with_advice_and_girust_listens_everywhere() {
     use bastion_core::service::Service;
+    let h = home();
     let cfg = bastion_core::Config::default();
     assert!(
         Service::Rpxy
-            .nothing_to_serve(&cfg)
+            .nothing_to_serve(&h, &cfg)
             .unwrap()
             .contains("HTTP proxy")
     );
     assert!(
         Service::RpxyL4
-            .nothing_to_serve(&cfg)
+            .nothing_to_serve(&h, &cfg)
             .unwrap()
             .contains("L4 proxy")
     );
-    assert!(Service::Girust.nothing_to_serve(&cfg).is_none());
+    assert!(Service::Girust.nothing_to_serve(&h, &cfg).is_none());
     assert_eq!(cfg.girust.host, "0.0.0.0");
 }
 
@@ -700,4 +701,73 @@ fn old_saved_girust_loopback_is_upgraded_but_a_chosen_one_is_kept() {
         "127.0.0.1"
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn ex(
+    name: &str,
+    kind: bastion_core::ports::Kind,
+    port: u16,
+    target: &str,
+    host: &str,
+) -> bastion_core::ports::Expose {
+    bastion_core::ports::Expose {
+        name: name.into(),
+        kind,
+        public_port: port,
+        target: target.into(),
+        hostname: host.into(),
+        enabled: true,
+    }
+}
+
+#[test]
+fn ports_become_sites_instances_and_sni_routes() {
+    use bastion_core::ports::{Kind, Verdict, effective_l4, effective_proxy, plan};
+    let h = home();
+    let mut cfg = bastion_core::Config::default();
+    cfg.ports = vec![
+        ex("blog", Kind::Web, 0, "127.0.0.1:2368", "Blog.Example.org"),
+        ex("ssh", Kind::Tcp, 2222, "10.0.0.2:22", ""),
+        ex("wg", Kind::Udp, 51820, "127.0.0.1:51820", ""),
+        ex("wg-tcp", Kind::Tcp, 51820, "127.0.0.1:51821", ""),
+        ex("clash", Kind::Tcp, 2222, "10.0.0.3:22", ""),
+        ex("p80", Kind::Tcp, 80, "10.0.0.3:22", ""),
+        ex("nohost", Kind::Web, 0, "127.0.0.1:1", ""),
+        ex("badtarget", Kind::Tcp, 9000, "nonsense", ""),
+        ex("mail", Kind::Tcp, 443, "10.0.0.5:993", "mail.example.org"),
+    ];
+    cfg.ports[2].enabled = true;
+    let p = plan(&h, &cfg);
+    assert_eq!(p.verdicts[0], Verdict::Web { https: false });
+    assert_eq!(p.verdicts[1], Verdict::Port(2222));
+    assert_eq!(p.verdicts[2], Verdict::Port(51820));
+    assert_eq!(p.verdicts[3], Verdict::Port(51820));
+    assert!(matches!(&p.verdicts[4], Verdict::Bad(m) if m.contains("already taken")));
+    assert!(matches!(&p.verdicts[5], Verdict::Bad(m) if m.contains("HTTP proxy")));
+    assert!(matches!(&p.verdicts[6], Verdict::Bad(m) if m.contains("hostname")));
+    assert!(matches!(&p.verdicts[7], Verdict::Bad(m) if m.contains("host:port")));
+    // the HTTPS port can only be shared when L4 is in front
+    assert!(matches!(&p.verdicts[8], Verdict::Bad(m) if m.contains("In front")));
+    assert_eq!(p.instances.len(), 2);
+    let wg = p.instances.iter().find(|i| i.port == 51820).unwrap();
+    assert!(wg.tcp.is_some() && wg.udp.is_some());
+    let r = wg.render();
+    assert!(
+        r.contains("listen_port = 51820") && r.contains("tcp_target") && r.contains("udp_target")
+    );
+    let px = effective_proxy(&h, &cfg);
+    assert_eq!(px.apps.len(), 1);
+    assert_eq!(px.apps[0].server_name, "blog.example.org");
+    assert!(cfg.proxy.apps.is_empty(), "manual list is untouched");
+
+    cfg.l4.front = true;
+    let p = plan(&h, &cfg);
+    assert_eq!(p.verdicts[8], Verdict::Shared);
+    let l4 = effective_l4(&h, &cfg);
+    assert_eq!(l4.routes.len(), 1);
+    assert_eq!(l4.routes[0].server_names, vec!["mail.example.org"]);
+    // config round-trips
+    let t = toml::to_string(&cfg).unwrap();
+    let back: bastion_core::Config = toml::from_str(&t).unwrap();
+    assert_eq!(back.ports.len(), cfg.ports.len());
 }

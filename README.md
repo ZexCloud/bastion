@@ -44,6 +44,7 @@ bastion addon add btop btop  # new tab in the embedded terminal
 ### Networking screens
 
 * **Overview** services, interfaces with live throughput graphs, listening ports (amber = exposed to the outside).
+* **Ports** (automatic) say what should be reachable and Bastion sets up the proxies: see below.
 * **HTTP proxy** sites: domain → upstreams, Let's Encrypt (ACME) or your own certs, load balancing, redirects.
 * **L4 proxy** one public port, many services: route ssh / tls (by SNI) / quic / wireguard / socks5 / http by protocol.
   Unmatched traffic is dropped. Optional PROXY protocol so a proxy behind it still sees real client IPs.
@@ -105,7 +106,7 @@ Every pre-release carries, next to the tarballs:
 
 The packages hold static binaries (`bastion` and `bst`) and have no dependencies. The Arch `.pkg.tar.zst` is assembled without Arch tools, so it has no `.MTREE`.
 
-## Dynamic DNS (Networking tab 7)
+## Dynamic DNS (Networking tab 8)
 
 Keeps hostnames pointed at this machine when your home address changes (home ISP, CG-NAT with IPv6).
 
@@ -114,7 +115,7 @@ Keeps hostnames pointed at this machine when your home address changes (home ISP
 * **Background process** (`s`, or `bastion daemon start`, started by `bastion apply` when entries exist) keeps checking while the dashboard is closed and only contacts the provider when something changed. `bastion ddns update` forces an update; `bastion ddns status` shows the last results.
 * Tokens are stored in `bastion.toml` (mode 0600). dynv6 and DuckDNS detect the IPv4 address themselves; for other providers Bastion asks the IPv4 lookup URL in the settings (`p`).
 
-## Certificates (Networking tab 8)
+## Certificates (Networking tab 9)
 
 Free HTTPS certificates through ACME with the **DNS-01 challenge**: no inbound port is needed, so it works behind a home ISP and CG-NAT, and it is the only way to get **wildcards** (`*.example.org`).
 
@@ -152,3 +153,15 @@ girust listens on `0.0.0.0` by default so you can open it from another device; t
 On the L4 proxy tab press `p` and set **In front**. Then rpxy-l4 holds the public HTTPS port (the HTTP proxy's HTTPS port, normally 443; TCP and UDP/QUIC) and hands everything no route claims to the HTTP proxy, which moves to an internal port (default 8443). Your L4 routes can claim other traffic on 443 first: SSH, a mail server by SNI, WireGuard over UDP. Plain HTTP (port 80) stays on the HTTP proxy, and its https redirects point at the public port.
 
 Limits: the HTTP proxy sees `127.0.0.1` as the client address for HTTPS (no PROXY header is sent, because rpxy accepts PROXY headers on all its ports and would then reject plain port-80 visitors). The internal port is still reachable directly unless your firewall blocks it. rpxy's own tls-alpn ACME mode does not pass through reliably; use the Certificates tab (DNS-01) instead.
+
+## Ports: automatic mode (Networking tab 2)
+
+The HTTP and L4 tabs are the **manual** mode: you write sites and routes yourself. The Ports tab is the **automatic** mode: one row per thing you want reachable, like opening a port on a router. Bastion works out the rest, starts and reloads what is needed, and stops it again when you delete the row. Both modes work together; generated parts are merged in when the configs are written and are never copied into your manual lists.
+
+| Type | What you give | What Bastion does |
+|---|---|---|
+| `web` | hostname, `host:port` | an HTTP-proxy site; HTTPS with a managed certificate if one covers the name and has been issued, plain HTTP until then |
+| `tcp` / `udp` / `tcp+udp` | public port, `host:port` | one rpxy-l4 process **per public port** (rpxy-l4 listens on one port each), e.g. SSH on 2222, WireGuard on 51820 |
+| `tcp` on the HTTPS port + hostname | `host:port` | an SNI route in the main L4 proxy (needs **In front** on the L4 tab) |
+
+Entries that cannot work (port already used, a port the proxies own, no hostname for a web entry, ...) are shown in red with the reason and are skipped; the rest still apply. Keys: `a` add, `e` edit, `d` delete, `space` on/off, `r` apply now. From the shell: `bastion ports` lists them, `bastion ports sync` applies them, and `bastion apply` does it at boot. Ports below 1024 need root (or `setcap cap_net_bind_service=+ep` on rpxy-l4).

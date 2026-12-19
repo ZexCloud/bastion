@@ -143,13 +143,16 @@ impl Service {
     pub fn write_config(self, h: &Home, cfg: &Config) -> Result<PathBuf> {
         h.ensure()?;
         let (errs, body) = match self {
-            Self::Rpxy => (
-                cfg.proxy.validate(),
-                cfg.proxy
-                    .render_for(h, cfg.l4.front.then_some(cfg.l4.rpxy_port)),
-            ),
+            Self::Rpxy => {
+                let px = crate::ports::effective_proxy(h, cfg);
+                (
+                    px.validate(),
+                    px.render_for(h, cfg.l4.front.then_some(cfg.l4.rpxy_port)),
+                )
+            }
             Self::RpxyL4 => {
-                let mut errs = cfg.l4.validate();
+                let l4 = crate::ports::effective_l4(h, cfg);
+                let mut errs = l4.validate();
                 if cfg.l4.front && cfg.l4.rpxy_port == cfg.proxy.listen_port_tls {
                     errs.push(format!(
                         "the HTTP proxy's internal port ({}) must differ from the public HTTPS port",
@@ -158,8 +161,7 @@ impl Service {
                 }
                 (
                     errs,
-                    cfg.l4
-                        .render(cfg.l4.front.then_some(cfg.proxy.listen_port_tls)),
+                    l4.render(cfg.l4.front.then_some(cfg.proxy.listen_port_tls)),
                 )
             }
             Self::Hickory => (
@@ -191,14 +193,18 @@ impl Service {
     }
 
     /// These programs exit at once when their config has no entries, so say what to do instead.
-    pub fn nothing_to_serve(self, cfg: &Config) -> Option<&'static str> {
+    pub fn nothing_to_serve(self, h: &Home, cfg: &Config) -> Option<&'static str> {
         match self {
-            Self::Rpxy if cfg.proxy.apps.is_empty() => Some(
-                "rpxy needs at least one site to serve. Add one on the HTTP proxy tab (press a), then start it.",
+            Self::Rpxy if crate::ports::effective_proxy(h, cfg).apps.is_empty() => Some(
+                "rpxy needs at least one site to serve. Add one on the HTTP proxy tab (press a) or a web entry on the Ports tab, then start it.",
             ),
-            Self::RpxyL4 if cfg.l4.routes.is_empty() && !cfg.l4.front => Some(
-                "rpxy-l4 needs at least one route. Add one on the L4 proxy tab (press a), then start it.",
-            ),
+            Self::RpxyL4
+                if crate::ports::effective_l4(h, cfg).routes.is_empty() && !cfg.l4.front =>
+            {
+                Some(
+                    "rpxy-l4 needs at least one route. Add one on the L4 proxy tab (press n), then start it.",
+                )
+            }
             _ => None,
         }
     }
@@ -213,7 +219,7 @@ impl Service {
                 self.id()
             )
         };
-        if let Some(why) = self.nothing_to_serve(cfg) {
+        if let Some(why) = self.nothing_to_serve(h, cfg) {
             bail!("{why}");
         }
         let conf = self.write_config(h, cfg)?;
