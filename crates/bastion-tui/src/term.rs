@@ -147,7 +147,7 @@ impl Terminals {
 
         let block = panel(
             format!(
-                "{}   Alt+←/→ switch tab · F1-F6 leave the terminal (it keeps running)",
+                "{}   Alt+←/→ tab · Alt+↑/↓ goal · F1-F6 leave (it keeps running)",
                 names[self.active]
             ),
             true,

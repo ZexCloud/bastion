@@ -49,24 +49,43 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let wg = &app.cfg.wireguard.interfaces;
     let up = wg.iter().filter(|i| i.is_up()).count();
     let peers: usize = wg.iter().map(|i| i.peers.len()).sum();
-    let p = if wg.is_empty() {
+    // VPNs Bastion did not create (Tailscale, NetBird, ...) count as tunnels too
+    let other_up = app
+        .tunnels
+        .iter()
+        .filter(|t| {
+            if t.iface.is_empty() {
+                t.daemon == Some(true)
+            } else {
+                app.ifaces.iter().any(|i| i.name == t.iface && i.up)
+            }
+        })
+        .count();
+    let total = wg.len() + app.tunnels.len();
+    let p = if total == 0 {
         pill("– none", dim_c())
-    } else if up == wg.len() {
+    } else if up + other_up == total {
         pill("● up", good())
-    } else if up > 0 {
+    } else if up + other_up > 0 {
         pill("◐ partial", warn())
     } else {
         pill("○ down", bad())
     };
+    let mut names: Vec<&str> = app.tunnels.iter().map(|t| t.vendor).collect();
+    names.dedup();
+    let second = if app.tunnels.is_empty() {
+        format!(" {} tunnels · {peers} peers", wg.len())
+    } else if wg.is_empty() {
+        format!(" {}", names.join(", "))
+    } else {
+        format!(" {} yours · {}", wg.len(), names.join(", "))
+    };
     f.render_widget(
         Paragraph::new(vec![
             Line::from(vec![Span::raw(" "), p]),
-            Line::from(Span::styled(
-                format!(" {} tunnels · {peers} peers", wg.len()),
-                dim(),
-            )),
+            Line::from(Span::styled(second, dim())),
         ])
-        .block(panel("WireGuard", false)),
+        .block(panel("WireGuard / VPN", false)),
         cards[3],
     );
     let cur = dns::current_servers();

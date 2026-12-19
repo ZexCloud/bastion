@@ -322,7 +322,7 @@ impl App {
             }
         }
         if self.module == Module::Networking
-            && self.tab == NetTab::Wireguard
+            && matches!(self.tab, NetTab::Wireguard | NetTab::Overview)
             && self.tunnels_polled.elapsed().as_secs() >= 5
         {
             let managed: Vec<String> = self
@@ -439,6 +439,13 @@ impl App {
             return;
         }
         if self.module == Module::Terminal {
+            // Tab / Shift+Tab belong to the shell; Alt+Up/Down (or Alt+Tab) move between goals
+            let alt = k.modifiers.contains(KeyModifiers::ALT);
+            match k.code {
+                KeyCode::Down | KeyCode::Tab if alt => return self.cycle(1),
+                KeyCode::Up | KeyCode::BackTab if alt => return self.cycle(-1),
+                _ => {}
+            }
             self.terms.key(k, &self.cfg);
             return;
         }
@@ -719,6 +726,7 @@ impl App {
                 return f.render_widget(
                     Paragraph::new(hints(&[
                         ("F1-F6", "leave terminal (sessions keep running)"),
+                        ("Alt+↑/↓", "prev/next goal"),
                         ("Alt+←/→", "switch tab"),
                     ]))
                     .style(Style::default().bg(panel_bg())),

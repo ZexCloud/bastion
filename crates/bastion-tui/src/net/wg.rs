@@ -49,7 +49,11 @@ fn draw_detected(app: &App, f: &mut Frame, r: Rect) {
         .enumerate()
         .map(|(i, t)| {
             let ifc = app.ifaces.iter().find(|x| x.name == t.iface);
-            let up = ifc.is_some_and(|x| x.up);
+            let up = if t.iface.is_empty() {
+                t.daemon == Some(true)
+            } else {
+                ifc.is_some_and(|x| x.up)
+            };
             let (rx, tx) = app.rates.get(&t.iface).copied().unwrap_or((0, 0));
             let daemon = match t.daemon {
                 Some(true) => Span::styled("running", Style::default().fg(good())),
@@ -61,7 +65,12 @@ fn draw_detected(app: &App, f: &mut Frame, r: Rect) {
                     if up { "●" } else { "○" },
                     Style::default().fg(if up { good() } else { dim_c() }),
                 )),
-                Cell::from(t.iface.clone()).style(bold(text())),
+                Cell::from(if t.iface.is_empty() {
+                    "(none)".into()
+                } else {
+                    t.iface.clone()
+                })
+                .style(bold(text())),
                 Cell::from(t.vendor).style(Style::default().fg(accent())),
                 Cell::from(if t.kernel_wireguard {
                     "kernel wg"
@@ -69,10 +78,10 @@ fn draw_detected(app: &App, f: &mut Frame, r: Rect) {
                     "userspace"
                 })
                 .style(dim()),
-                Cell::from(
-                    ifc.and_then(|x| x.addrs.first().cloned())
-                        .unwrap_or_default(),
-                ),
+                Cell::from(match ifc {
+                    Some(x) => x.addrs.first().cloned().unwrap_or_default(),
+                    None => "no interface (userspace mode): x for status".into(),
+                }),
                 Cell::from(rate(rx)).style(Style::default().fg(accent())),
                 Cell::from(rate(tx)).style(Style::default().fg(accent2())),
                 Cell::from(daemon),
@@ -270,7 +279,15 @@ pub fn key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('x') => {
             if let Some(t) = app.tunnels.get(app.sel_tunnel) {
                 app.modal = Modal::Text {
-                    title: format!("{} · {}", t.vendor, t.iface),
+                    title: format!(
+                        "{} · {}",
+                        t.vendor,
+                        if t.iface.is_empty() {
+                            "userspace"
+                        } else {
+                            &t.iface
+                        }
+                    ),
                     lines: bastion_core::tunnels::status_text(t)
                         .lines()
                         .map(String::from)
