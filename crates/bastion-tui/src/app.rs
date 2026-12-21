@@ -152,6 +152,7 @@ pub enum Action {
     DeleteAccount(usize),
     DeleteDdns(usize),
     DeleteCert(usize),
+    CertOff(usize),
     DeletePort(usize),
     DeleteRemoteRec(usize),
     DeleteRemoteZone(usize),

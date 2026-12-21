@@ -60,7 +60,9 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                 .find(|e| e.active() && e.kind == ports::Kind::Site);
             let https = site.is_some_and(|e| {
                 c.certs.iter().any(|x| {
-                    x.covers(&e.hostname.to_lowercase()) && acme::meta(h, x).is_some_and(|m| m.ok)
+                    x.enabled
+                        && x.covers(&e.hostname.to_lowercase())
+                        && acme::meta(h, x).is_some_and(|m| m.ok)
                 })
             });
             vec![
@@ -110,7 +112,9 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                 .collect();
             let cert = webs.iter().any(|e| {
                 c.certs.iter().any(|x| {
-                    x.covers(&e.hostname.to_lowercase()) && acme::meta(h, x).is_some_and(|m| m.ok)
+                    x.enabled
+                        && x.covers(&e.hostname.to_lowercase())
+                        && acme::meta(h, x).is_some_and(|m| m.ok)
                 })
             });
             vec![

@@ -1173,3 +1173,99 @@ fn groups_filter_and_follow_what_was_made_automatically() {
     assert_eq!(groups::names(&cfg), ["nextcloud"]);
     assert_eq!(cfg.ports.len(), 3);
 }
+
+#[test]
+fn a_certificate_can_be_switched_off_and_kept() {
+    use bastion_core::{
+        acme::{self, CertEntry, Meta},
+        auto, check,
+        dnsprov::{Account, Provider},
+        ports::{Kind, cert_users, effective_proxy},
+    };
+    let h = Home {
+        root: std::env::temp_dir().join(format!("bastion-certoff-{}", std::process::id())),
+    };
+    let host = "blog.me.duckdns.org";
+    let issue = |c: &CertEntry, ok: bool| {
+        std::fs::create_dir_all(c.dir(&h)).unwrap();
+        let m = Meta {
+            ok,
+            not_after: bastion_core::ddns::now() + 80 * 86400,
+            ca: c.ca.clone(),
+            domains: c.domains.clone(),
+            ..Default::default()
+        };
+        std::fs::write(
+            c.dir(&h).join("meta.json"),
+            serde_json::to_string(&m).unwrap(),
+        )
+        .unwrap();
+    };
+    let mut cfg = Config::default();
+    cfg.dns_accounts.push(Account {
+        name: "duck".into(),
+        kind: Provider::from_kind("duckdns", "tok").unwrap(),
+    });
+    let mut e = ex("blog", Kind::Web, 0, "127.0.0.1:2368", host);
+    e.auto = true;
+    e.group = "sites".into();
+    cfg.ports.push(e);
+    auto::provision(&h, &cfg).apply(&mut cfg);
+    cfg.certs[0].ca = "letsencrypt-staging".into();
+    let test = cfg.certs[0].name.clone();
+    // a failed renewal does not take a certificate away that is still good
+    issue(&cfg.certs[0], false);
+    assert_eq!(cert_users(&h, &cfg)[&test], [host]);
+
+    // off: the site stops using it and Bastion asks for a new one beside it
+    acme::set_enabled(&mut cfg, 0, false);
+    assert!(cert_users(&h, &cfg).is_empty());
+    auto::provision(&h, &cfg).apply(&mut cfg);
+    assert_eq!(cfg.certs.len(), 2);
+    assert_eq!(cfg.certs[1].ca, "letsencrypt");
+    let real = cfg.certs[1].name.clone();
+    assert_ne!(real, test);
+    assert!(auto::provision(&h, &cfg).is_empty(), "asked for once");
+    issue(&cfg.certs[1], true);
+    assert_eq!(cert_users(&h, &cfg)[&real], [host]);
+
+    // both on: the real one wins; real one off: back to the test one
+    acme::set_enabled(&mut cfg, 0, true);
+    assert_eq!(cert_users(&h, &cfg)[&real], [host]);
+    acme::set_enabled(&mut cfg, 1, false);
+    assert_eq!(cert_users(&h, &cfg)[&test], [host]);
+
+    // it is the user's now: it stays when the row goes, in the same group
+    cfg.ports.clear();
+    auto::provision(&h, &cfg).apply(&mut cfg);
+    assert_eq!(cfg.certs.len(), 2);
+    assert_eq!(cfg.certs[0].group, "sites");
+
+    // a site set up by hand names its certificate; the choice is remembered
+    cfg.proxy.apps.push(App {
+        name: "site".into(),
+        server_name: host.into(),
+        upstreams: vec![Upstream {
+            location: "127.0.0.1:1".into(),
+            tls: false,
+        }],
+        load_balance: LoadBalance::None,
+        tls: Tls::Managed { cert: test.clone() },
+        https_redirection: true,
+        group: String::new(),
+    });
+    acme::set_enabled(&mut cfg, 0, false);
+    assert_eq!(effective_proxy(&h, &cfg).apps[0].tls, Tls::Off);
+    let warned = |cfg: &Config| {
+        check::warnings(&h, cfg)
+            .iter()
+            .any(|i| i.text.contains("switched off"))
+    };
+    assert!(warned(&cfg));
+    acme::set_enabled(&mut cfg, 1, true);
+    assert_eq!(cert_users(&h, &cfg)[&real], [host]);
+    assert!(!warned(&cfg));
+    acme::set_enabled(&mut cfg, 0, true);
+    assert_eq!(cert_users(&h, &cfg)[&test], [host]);
+    let _ = std::fs::remove_dir_all(&h.root);
+}

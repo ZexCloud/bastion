@@ -164,6 +164,37 @@ fn save_meta(h: &Home, e: &CertEntry, m: &Meta) {
     );
 }
 
+/// There is a certificate on disk that has not run out. A failed renewal does not take it away.
+pub fn usable(h: &Home, e: &CertEntry) -> bool {
+    meta(h, e).is_some_and(|m| m.not_after > crate::ddns::now())
+}
+
+/// Issued by Let's Encrypt's test server, which browsers do not trust.
+pub fn is_test(h: &Home, e: &CertEntry) -> bool {
+    let from = meta(h, e).map(|m| m.ca).filter(|c| !c.is_empty());
+    from.as_deref().unwrap_or(&e.ca) == "letsencrypt-staging"
+}
+
+/// The certificate to serve `host` with: switched on and usable, a real one before a test one.
+pub fn best<'a>(h: &Home, cfg: &'a Config, host: &str) -> Option<&'a CertEntry> {
+    let host = host.trim().to_lowercase();
+    cfg.certs
+        .iter()
+        .filter(|c| c.enabled && c.covers(&host) && usable(h, c))
+        .min_by_key(|c| is_test(h, c))
+}
+
+/// Switch a certificate on or off. Off keeps the entry and its files, but no site uses it and it is
+/// not renewed. Doing that to one Bastion made makes it yours, so it is not cleaned up later.
+pub fn set_enabled(cfg: &mut Config, i: usize, on: bool) {
+    if !on && cfg.certs[i].auto {
+        let group = crate::groups::of(cfg, crate::groups::Class::Cert, i);
+        cfg.certs[i].group = group.into_iter().next().unwrap_or_default();
+        cfg.certs[i].auto = false;
+    }
+    cfg.certs[i].enabled = on;
+}
+
 const DAY: u64 = 86400;
 
 /// Is it time to (re)issue? Renews 30 days before expiry, immediately when the settings changed,

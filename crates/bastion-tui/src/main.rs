@@ -127,6 +127,10 @@ enum CertCmd {
     Status,
     /// Request or renew now (all, or the named one)
     Issue { name: Option<String> },
+    /// Use a certificate again
+    On { name: String },
+    /// Stop using and renewing a certificate, but keep it
+    Off { name: String },
 }
 
 #[derive(Subcommand)]
@@ -412,14 +416,31 @@ fn main() -> Result<()> {
         Some(Cmd::Cert { action }) => {
             let only = match &action {
                 CertCmd::Issue { name } => name.clone(),
-                CertCmd::Status => None,
+                _ => None,
             };
             let mut failed = false;
+            let mut cfg = cfg;
+            if let CertCmd::On { name } | CertCmd::Off { name } = &action {
+                let Some(i) = cfg.certs.iter().position(|c| c.name == *name) else {
+                    anyhow::bail!("no certificate called '{name}'");
+                };
+                let on = matches!(action, CertCmd::On { .. });
+                bastion_core::acme::set_enabled(&mut cfg, i, on);
+                bastion_core::auto::provision(&home, &cfg).apply(&mut cfg);
+                cfg.save(&home)?;
+                if matches!(Service::Rpxy.status(&home), Status::Running(_)) {
+                    let (ok, lines) = bastion_core::ports::sync(&home, &cfg);
+                    failed = !ok;
+                    for l in lines {
+                        println!("{l}");
+                    }
+                }
+            }
             if let CertCmd::Issue { .. } = action {
                 for c in cfg
                     .certs
                     .iter()
-                    .filter(|c| only.as_ref().is_none_or(|n| *n == c.name))
+                    .filter(|c| only.as_ref().map_or(c.enabled, |n| *n == c.name))
                 {
                     println!("{}: requesting from {}", c.name, c.ca);
                     let m = bastion_core::acme::issue_and_record(&home, &cfg, c, &mut |s| {
@@ -433,6 +454,10 @@ fn main() -> Result<()> {
             }
             let now = bastion_core::ddns::now();
             for c in &cfg.certs {
+                if !c.enabled {
+                    println!("{:<12} {:<40} off", c.name, c.domains.join(", "));
+                    continue;
+                }
                 match bastion_core::acme::meta(&home, c) {
                     Some(m) if m.not_after > 0 => println!(
                         "{:<12} {:<40} expires in {} days{}{}",

@@ -131,7 +131,7 @@ pub fn answers(target: &str) -> bool {
 }
 
 fn issued(h: &Home, c: &CertEntry) -> bool {
-    acme::meta(h, c).is_some_and(|m| m.ok && m.not_after > 0)
+    acme::usable(h, c)
 }
 
 /// Targets on this machine that something is supposed to be listening on, with who sends there.
@@ -250,6 +250,21 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
                     site: a.name.clone(),
                     cert: c.name.clone(),
                 }),
+            ));
+        }
+    }
+
+    // sites whose certificate is switched off, with nothing to take over
+    for (a, now) in cfg.proxy.apps.iter().zip(&px.apps) {
+        if let Tls::Managed { cert } = &a.tls
+            && now.tls == Tls::Off
+        {
+            out.push(issue(
+                format!(
+                    "{} is http only: its certificate '{cert}' is switched off and no other one covers it (Certs tab: Space switches it on)",
+                    a.server_name
+                ),
+                None,
             ));
         }
     }

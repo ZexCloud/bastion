@@ -207,6 +207,7 @@ pub fn run_action(app: &mut App, a: Action) {
                 }
             }
         }
+        Action::CertOff(i) => certs::switch(app, i, false),
         Action::DeletePort(i) => {
             if i < app.cfg.ports.len() {
                 app.cfg.ports.remove(i);

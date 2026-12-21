@@ -3,7 +3,7 @@ use crate::form::Field;
 use bastion_core::groups::Class;
 use bastion_core::{
     acme::{self, CAS, CertEntry},
-    daemon,
+    auto, daemon, ports as core_ports,
 };
 use ratatui::widgets::{Cell, Row, Table};
 
@@ -56,6 +56,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         return;
     }
     let now = bastion_core::ddns::now();
+    let users = core_ports::cert_users(&app.home, &app.cfg);
     let head = Row::new(
         ["Name", "Domains", "CA", "Expires", "Status"].map(|h| Cell::from(h).style(dim())),
     );
@@ -85,9 +86,20 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 _ => ("-".into(), dim_c()),
             };
             let (st, sc) = match (&m, c.enabled) {
-                (_, false) => ("disabled".to_string(), dim_c()),
+                (_, false) => ("off (kept, not used)".to_string(), dim_c()),
                 (None, _) => ("not requested yet".into(), dim_c()),
-                (Some(m), _) if m.ok => ("✓ valid".into(), good()),
+                (Some(m), _) if m.ok => {
+                    let used = match users.get(&c.name).map(|v| v.as_slice()) {
+                        None => "not in use".to_string(),
+                        Some([one]) => format!("used by {one}"),
+                        Some(v) => format!("used by {} sites", v.len()),
+                    };
+                    if acme::is_test(&app.home, c) {
+                        (format!("test: browsers warn · {used}"), warn())
+                    } else {
+                        (format!("✓ valid · {used}"), good())
+                    }
+                }
                 (Some(m), _) => (
                     format!("✗ {}", m.message.lines().next().unwrap_or("")),
                     bad(),
@@ -117,7 +129,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         .header(head)
         .row_highlight_style(selected())
         .block(panel(
-            "Certificates   a add · e edit · d delete · i issue/renew now",
+            "Certificates   a add · e edit · Space on/off · d delete · i issue/renew now",
             true,
         )),
         rows[1],
@@ -136,6 +148,30 @@ pub fn key(app: &mut App, k: KeyEvent) {
     let Some(i) = cur(app) else { return };
     match k.code {
         KeyCode::Char('e') | KeyCode::Enter => open(app, Some(i)),
+        KeyCode::Char(' ') if app.cfg.certs[i].enabled => {
+            let lost = would_lose_https(app, i);
+            if lost.is_empty() {
+                return switch(app, i, false);
+            }
+            let looked_after = auto::wanted(&app.cfg);
+            app.modal = Modal::Confirm(
+                format!(
+                    "Switch '{}' off? It is kept, but no other certificate is ready for {}: {}",
+                    app.cfg.certs[i].name,
+                    lost.join(", "),
+                    if lost
+                        .iter()
+                        .all(|h| looked_after.contains(&h.to_lowercase()))
+                    {
+                        "http only until Bastion has a new one (about a minute; it asks for it by itself)."
+                    } else {
+                        "http only until you add one (a) or switch this one on again."
+                    }
+                ),
+                Action::CertOff(i),
+            );
+        }
+        KeyCode::Char(' ') => switch(app, i, true),
         KeyCode::Char('d') => {
             app.modal = Modal::Confirm(
                 format!(
@@ -150,6 +186,10 @@ pub fn key(app: &mut App, k: KeyEvent) {
             app.spawn("requesting certificate (can take a minute)", move || {
                 let m = acme::issue_and_record(&h, &cfg, &c, &mut |_| {});
                 if m.ok {
+                    // sites that waited for it, or can now drop a test certificate
+                    if matches!(Service::Rpxy.status(&h), Status::Running(_)) {
+                        core_ports::sync(&h, &cfg);
+                    }
                     Ok(format!("{}: certificate issued", c.name))
                 } else {
                     Err(anyhow::anyhow!("{}: {}", c.name, m.message))
@@ -158,6 +198,40 @@ pub fn key(app: &mut App, k: KeyEvent) {
         }
         _ => {}
     }
+}
+
+/// Sites on certificate `i` that nothing else could serve over HTTPS right now.
+fn would_lose_https(app: &App, i: usize) -> Vec<String> {
+    let mut cfg = app.cfg.clone();
+    let name = cfg.certs[i].name.clone();
+    let before = core_ports::cert_users(&app.home, &cfg)
+        .remove(&name)
+        .unwrap_or_default();
+    acme::set_enabled(&mut cfg, i, false);
+    before
+        .into_iter()
+        .filter(|host| acme::best(&app.home, &cfg, host).is_none())
+        .collect()
+}
+
+pub fn switch(app: &mut App, i: usize, on: bool) {
+    if i >= app.cfg.certs.len() {
+        return;
+    }
+    acme::set_enabled(&mut app.cfg, i, on);
+    let name = app.cfg.certs[i].name.clone();
+    let word = if !on {
+        format!("'{name}' is off, its files are kept")
+    } else if acme::usable(&app.home, &app.cfg.certs[i])
+        && !core_ports::cert_users(&app.home, &app.cfg).contains_key(&name)
+    {
+        format!(
+            "'{name}' is on, but no site uses it: switch the other certificate off to use this one"
+        )
+    } else {
+        format!("'{name}' is on")
+    };
+    ports::apply(app, &word);
 }
 
 fn open(app: &mut App, idx: Option<usize>) {
@@ -234,7 +308,7 @@ fn open(app: &mut App, idx: Option<usize>) {
                 Field::toggle(
                     "Enabled",
                     c.as_ref().is_none_or(|c| c.enabled),
-                    "off stops automatic renewal",
+                    "off keeps it, but no site uses it and it is not renewed",
                 ),
             ],
         ),
@@ -286,7 +360,15 @@ pub fn submit(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
         "a certificate with that name exists",
     )?;
     match idx {
-        Some(i) => app.cfg.certs[i] = c,
+        Some(i) => {
+            let on = c.enabled;
+            let switched = on != app.cfg.certs[i].enabled;
+            app.cfg.certs[i] = c;
+            if switched {
+                switch(app, i, on);
+                return Ok(());
+            }
+        }
         None => {
             app.cfg.certs.push(c);
             app.sel_cert.select(Some(app.cfg.certs.len() - 1));

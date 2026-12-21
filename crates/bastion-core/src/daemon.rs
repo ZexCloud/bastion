@@ -154,7 +154,11 @@ pub fn tick(h: &Home) {
                 }
             }
             // switch the sites that were waiting for a certificate to HTTPS
-            if issued && !cfg.ports.is_empty() {
+            // (read again: requesting takes a while, and the settings may have changed meanwhile)
+            if issued
+                && let Ok(cfg) = Config::load(h)
+                && !(cfg.ports.is_empty() && cfg.proxy.apps.is_empty())
+            {
                 for l in crate::ports::sync(h, &cfg).1 {
                     println!("{} ports: {l}", stamp());
                 }

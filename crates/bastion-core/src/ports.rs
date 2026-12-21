@@ -210,11 +210,7 @@ pub fn plan(h: &Home, cfg: &Config) -> Plan {
                     return Err(format!("the name {host} is already used by another site"));
                 }
                 hosts.push(host.clone());
-                let cert = cfg.certs.iter().find(|c| {
-                    c.enabled
-                        && c.covers(&host)
-                        && acme::meta(h, c).is_some_and(|m| m.ok && m.not_after > 0)
-                });
+                let cert = acme::best(h, cfg, &host);
                 p.apps.push(App {
                     name: format!("auto-{k}"),
                     server_name: host,
@@ -305,11 +301,32 @@ pub fn plan(h: &Home, cfg: &Config) -> Plan {
     p
 }
 
-/// The HTTP proxy config including the generated sites.
+/// The HTTP proxy config including the generated sites. A site whose certificate is switched off
+/// gets another one that covers its name, or plain http while there is none.
 pub fn effective_proxy(h: &Home, cfg: &Config) -> ProxyConfig {
     let mut c = cfg.proxy.clone();
+    for a in &mut c.apps {
+        if let Tls::Managed { cert } = &a.tls
+            && cfg.certs.iter().any(|x| &x.name == cert && !x.enabled)
+        {
+            a.tls = acme::best(h, cfg, &a.server_name).map_or(Tls::Off, |b| Tls::Managed {
+                cert: b.name.clone(),
+            });
+        }
+    }
     c.apps.extend(plan(h, cfg).apps);
     c
+}
+
+/// Names served with each certificate right now.
+pub fn cert_users(h: &Home, cfg: &Config) -> BTreeMap<String, Vec<String>> {
+    let mut m: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for a in effective_proxy(h, cfg).apps {
+        if let Tls::Managed { cert } = a.tls {
+            m.entry(cert).or_default().push(a.server_name);
+        }
+    }
+    m
 }
 
 /// The main L4 proxy config including generated SNI routes.

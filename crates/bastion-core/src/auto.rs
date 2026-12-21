@@ -165,7 +165,8 @@ fn ensure_name(a: &Account, host: &str, zone: &str) -> Result<()> {
     Ok(())
 }
 
-fn wanted(cfg: &Config) -> Vec<String> {
+/// Names Bastion looks after by itself: address, certificate and all.
+pub fn wanted(cfg: &Config) -> Vec<String> {
     cfg.ports
         .iter()
         .filter(|e| e.active() && e.auto && e.kind.by_name())
@@ -207,8 +208,16 @@ pub fn provision(h: &Home, cfg: &Config) -> Changes {
                     });
                 }
                 if !cfg.certs.iter().any(|c| c.enabled && c.covers(host)) {
+                    // a certificate that is switched off keeps its name and its files
+                    let base = slug(host);
+                    let mut name = base.clone();
+                    let mut n = 2;
+                    while cfg.certs.iter().any(|c| c.name == name) {
+                        name = format!("{base}-{n}");
+                        n += 1;
+                    }
                     ch.add_certs.push(CertEntry {
-                        name: slug(host),
+                        name,
                         domains: vec![host.clone()],
                         ca: "letsencrypt".into(),
                         directory: String::new(),
@@ -278,7 +287,8 @@ pub fn status(h: &Home, cfg: &Config, e: &Expose) -> (bool, String) {
         Some(s) => return (false, format!("DNS ✗ {}", s.message)),
         None => "DNS …".to_string(),
     };
-    let cert = cfg.certs.iter().find(|c| c.enabled && c.covers(&host));
+    let cert = acme::best(h, cfg, &host)
+        .or_else(|| cfg.certs.iter().find(|c| c.enabled && c.covers(&host)));
     let cert_txt = match cert.and_then(|c| acme::meta(h, c)) {
         Some(m) if m.ok => format!(
             "certificate ✓ {} days",
