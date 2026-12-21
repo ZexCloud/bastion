@@ -1,6 +1,7 @@
 mod app;
 mod form;
 mod git;
+mod guide;
 mod net;
 mod term;
 mod theme;

@@ -42,12 +42,16 @@ pub struct UiConfig {
     /// Sidebar: one combined memory bar instead of RAM / zram / swap separately.
     #[serde(default)]
     pub mem_combined: bool,
+    /// the guide has been closed once, so it no longer opens by itself
+    #[serde(default)]
+    pub seen_guide: bool,
 }
 
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: "dark".into(),
+            seen_guide: false,
             colors: BTreeMap::new(),
             interfaces: IfaceView::default(),
             ports: PortView::default(),

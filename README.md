@@ -154,6 +154,10 @@ On the L4 proxy tab press `p` and set **In front**. Then rpxy-l4 holds the publi
 
 Limits: the HTTP proxy sees `127.0.0.1` as the client address for HTTPS (no PROXY header is sent, because rpxy accepts PROXY headers on all its ports and would then reject plain port-80 visitors). The internal port is still reachable directly unless your firewall blocks it. rpxy's own tls-alpn ACME mode does not pass through reliably; use the Certificates tab (DNS-01) instead.
 
+## Guide
+
+Press `?` in the dashboard for walkthroughs: putting a website online, opening other ports, WireGuard, the git host, Dynamic DNS, and what the words mean. Steps tick themselves off from your real setup, `Enter` takes you to the right screen, and `?` brings you back to the next unfinished step. It opens by itself on a fresh install.
+
 ## Ports: automatic mode (Networking tab 2)
 
 Say what should be reachable and Bastion does the rest. The other tabs stay as the manual view.

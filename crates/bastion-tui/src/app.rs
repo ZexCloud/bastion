@@ -162,6 +162,8 @@ pub enum Modal {
     Themes(usize),
     Form(FormId, Form),
     Confirm(String, Action),
+    /// the walkthroughs (`?`)
+    Guide,
     Text {
         title: String,
         lines: Vec<String>,
@@ -197,6 +199,8 @@ pub struct App {
     pub sel_acct: TableState,
     pub sel_cert: TableState,
     pub sel_port: TableState,
+    /// lesson and step shown by the guide
+    pub guide: (usize, usize),
     pub zv: net::ZonesView,
     pub ddns_state: bastion_core::ddns::State,
     /// girust's answer to "do you still need first-run setup?", refreshed while the Git goal is open
@@ -277,6 +281,7 @@ impl App {
             sel_acct: sel(),
             sel_cert: sel(),
             sel_port: sel(),
+            guide: (0, 0),
             zv: Default::default(),
             ddns_state: Default::default(),
             git_inst: None,
@@ -297,6 +302,10 @@ impl App {
             busy: None,
         };
         a.sample();
+        // first run on a fresh install: show the walkthrough once
+        if !a.cfg.ui.seen_guide && a.cfg.ports.is_empty() && a.cfg.proxy.apps.is_empty() {
+            crate::guide::open(&mut a);
+        }
         a
     }
 
@@ -561,6 +570,10 @@ impl App {
         // modal first
         match std::mem::replace(&mut self.modal, Modal::None) {
             Modal::None => {}
+            Modal::Guide => {
+                crate::guide::key(self, k);
+                return;
+            }
             Modal::Form(id, mut form) => {
                 match form.key(k) {
                     Outcome::Pending => self.modal = Modal::Form(id, form),
@@ -666,6 +679,10 @@ impl App {
             KeyCode::Char('M') => {
                 self.cfg.ui.mem_combined = !self.cfg.ui.mem_combined;
                 self.save();
+                return;
+            }
+            KeyCode::Char('?') => {
+                crate::guide::open(self);
                 return;
             }
             KeyCode::Char('U') => {
@@ -826,6 +843,7 @@ impl App {
                 f.render_widget(Paragraph::new(lines).block(panel("Theme", true)), r);
             }
             Modal::Form(_, form) => form.render(f, area),
+            Modal::Guide => crate::guide::draw(self, f, area),
             Modal::Confirm(t, _) => {
                 let w = (t.chars().count() as u16 + 8).clamp(30, area.width);
                 let r = Rect {
@@ -1053,6 +1071,7 @@ impl App {
                 );
             }
             let mut h = vec![
+                ("?", "guide"),
                 ("F1-F6", "goals"),
                 ("Tab/⇧Tab", "goal"),
                 ("T", "theme"),
