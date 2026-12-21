@@ -216,7 +216,10 @@ fn open_route_form(app: &mut App, idx: Option<usize>) {
 
 pub fn submit_route(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
     need(!f.get(0).is_empty(), "name is required")?;
-    let targets = csv(f.get(2));
+    let targets: Vec<String> = csv(f.get(2))
+        .iter()
+        .map(|t| bastion_core::check::local_target(t))
+        .collect();
     need(!targets.is_empty(), "add at least one target")?;
     need(
         targets.iter().all(|t| {

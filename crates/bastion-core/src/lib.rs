@@ -6,6 +6,7 @@
 
 pub mod acme;
 pub mod auto;
+pub mod check;
 pub mod config;
 pub mod daemon;
 pub mod ddns;

@@ -731,7 +731,7 @@ fn ports_become_sites_instances_and_sni_routes() {
     cfg.ports = vec![
         ex("blog", Kind::Web, 0, "127.0.0.1:2368", "Blog.Example.org"),
         ex("ssh", Kind::Tcp, 2222, "10.0.0.2:22", ""),
-        ex("wg", Kind::Udp, 51820, "127.0.0.1:51820", ""),
+        ex("wg", Kind::Udp, 51820, "127.0.0.1:51822", ""),
         ex("wg-tcp", Kind::Tcp, 51820, "127.0.0.1:51821", ""),
         ex("clash", Kind::Tcp, 2222, "10.0.0.3:22", ""),
         ex("p80", Kind::Tcp, 80, "10.0.0.3:22", ""),
@@ -891,4 +891,89 @@ fn automatic_web_entry_creates_dns_and_certificate_and_removes_them_again() {
 fn a_name_no_account_controls_says_what_to_do() {
     let e = bastion_core::auto::find_account(&[], "blog.example.org").unwrap_err();
     assert!(e.to_string().contains("press D"));
+}
+
+#[test]
+fn health_finds_settings_that_cannot_work_and_fixes_them() {
+    use bastion_core::{acme::CertEntry, check, ddns::Entry, ports::Expose};
+    let h = Home {
+        root: std::env::temp_dir().join(format!("bastion-check-{}", std::process::id())),
+    };
+    let mut cfg = Config::default();
+    cfg.l4.front = true;
+    cfg.proxy.apps.push(App {
+        name: "site".into(),
+        server_name: "example.org".into(),
+        upstreams: vec![Upstream {
+            location: "0.0.0.0:1".into(),
+            tls: false,
+        }],
+        load_balance: LoadBalance::None,
+        tls: Tls::Off,
+        https_redirection: true,
+    });
+    cfg.certs.push(CertEntry {
+        name: "main".into(),
+        domains: vec!["*.example.org".into()],
+        ca: "letsencrypt-staging".into(),
+        directory: String::new(),
+        ca_file: String::new(),
+        eab_kid: String::new(),
+        eab_hmac_key: String::new(),
+        email: String::new(),
+        account: "a".into(),
+        propagation_secs: 30,
+        enabled: true,
+        auto: false,
+    });
+    let wild = Entry {
+        name: "w".into(),
+        host: "*.example.org".into(),
+        account: "a".into(),
+        ipv4: true,
+        ipv6: Default::default(),
+        iface: String::new(),
+        enabled: true,
+        auto: false,
+    };
+    assert!(wild.validate().is_err());
+    cfg.ddns.entries.push(wild);
+    let ssh: Expose =
+        toml::from_str("name = 'SSH'\nkind = 'tcp'\npublic_port = 22\ntarget = '0.0.0.0:22'")
+            .unwrap();
+    cfg.ports.push(ssh);
+
+    let fixes: Vec<check::Fix> = check::warnings(&h, &cfg)
+        .into_iter()
+        .filter_map(|i| i.fix)
+        .collect();
+    use check::Fix::*;
+    for want in [
+        RemovePort { name: "SSH".into() },
+        AddDomain {
+            cert: "main".into(),
+            domain: "example.org".into(),
+        },
+        RealCa {
+            cert: "main".into(),
+        },
+        FrontOff,
+        WildcardHost { entry: "w".into() },
+        LocalTargets,
+    ] {
+        assert!(fixes.contains(&want), "missing {want:?} in {fixes:?}");
+        check::apply(&mut cfg, &want).unwrap();
+    }
+    assert!(cfg.ports.is_empty() && !cfg.l4.front);
+    assert_eq!(cfg.certs[0].domains, ["example.org", "*.example.org"]);
+    assert_eq!(cfg.certs[0].ca, "letsencrypt");
+    assert_eq!(cfg.ddns.entries[0].host, "example.org");
+    assert_eq!(cfg.proxy.apps[0].upstreams[0].location, "127.0.0.1:1");
+    let left = check::warnings(&h, &cfg);
+    assert!(
+        left.iter()
+            .any(|i| i.text.contains("nothing answers on 127.0.0.1:1")),
+        "{left:?}"
+    );
+    let _ = std::fs::remove_dir_all(&h.root);
 }

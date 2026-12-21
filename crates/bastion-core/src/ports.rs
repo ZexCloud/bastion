@@ -205,6 +205,12 @@ pub fn plan(h: &Home, cfg: &Config) -> Plan {
             if e.public_port == 0 {
                 return Err("needs a public port".into());
             }
+            if crate::check::forwards_to_itself(e.public_port, &e.target) {
+                return Err(format!(
+                    "it forwards port {0} to itself; a program already on port {0} needs no row, only your firewall or router opened",
+                    e.public_port
+                ));
+            }
             // sharing the public HTTPS port by TLS server name
             if e.public_port == cfg.proxy.listen_port_tls && !host.is_empty() && e.kind == Kind::Tcp
             {
@@ -598,10 +604,15 @@ pub fn describe(h: &Home, cfg: &Config) -> Vec<String> {
                     if *https { "https" } else { "http" },
                     status_word(Service::Rpxy.status(h))
                 ),
-                Verdict::Port(port) => format!(
-                    "rpxy-l4 on :{port} ({})",
-                    status_word(instance_status(h, *port))
-                ),
+                Verdict::Port(port) => {
+                    let s = instance_status(h, *port);
+                    let why = (s == Status::Stopped)
+                        .then(|| port_problem(*port, e.kind == Kind::Udp))
+                        .flatten()
+                        .map(|m| format!(": {m}"))
+                        .unwrap_or_default();
+                    format!("rpxy-l4 on :{port} ({}{why})", status_word(s))
+                }
                 Verdict::Shared => format!(
                     "SNI route in the L4 proxy ({})",
                     status_word(Service::RpxyL4.status(h))

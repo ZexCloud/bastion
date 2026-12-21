@@ -98,7 +98,7 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                     "Wait for the certificate",
                     Some(cert),
                     net(NetTab::Ports),
-                    "About a minute. The row then reads: DNS ✓ · certificate ✓ · HTTPS ✓.\nIf it shows ✗, read the line under the table, fix it and press r.",
+                    "About a minute. The row then reads: DNS ✓ · certificate ✓ · HTTPS ✓.\nIf it shows ✗, or the site does not open, press ! and then c: it follows the site from its name to the app and says which link is broken.",
                 ),
             ]
         }

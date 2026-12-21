@@ -2,6 +2,7 @@ mod app;
 mod form;
 mod git;
 mod guide;
+mod health;
 mod net;
 mod term;
 mod theme;
@@ -38,6 +39,8 @@ struct Cli {
 enum Cmd {
     /// Show what is running (headless)
     Status,
+    /// Test every website and port from name to app, and list settings that cannot work
+    Doctor,
     /// Regenerate configs from bastion.toml and start any service that has entries (headless, good for boot scripts)
     Apply,
     /// Start a service: rpxy | rpxy-l4 | hickory-dns | girust
@@ -200,6 +203,19 @@ fn main() -> Result<()> {
                     if i.is_up() { "up" } else { "down" },
                     i.peers.len()
                 );
+            }
+            for i in bastion_core::check::warnings(&home, &cfg) {
+                println!("! {}", i.text);
+            }
+            Ok(())
+        }
+        Some(Cmd::Doctor) => {
+            let (fine, lines) = bastion_core::check::doctor(&home, &cfg);
+            for l in lines {
+                println!("{l}");
+            }
+            if !fine {
+                std::process::exit(1);
             }
             Ok(())
         }
@@ -419,10 +435,15 @@ fn main() -> Result<()> {
             for c in &cfg.certs {
                 match bastion_core::acme::meta(&home, c) {
                     Some(m) if m.not_after > 0 => println!(
-                        "{:<12} {:<40} expires in {} days{}",
+                        "{:<12} {:<40} expires in {} days{}{}",
                         c.name,
                         c.domains.join(", "),
                         m.not_after.saturating_sub(now) / 86400,
+                        if c.ca == "letsencrypt-staging" {
+                            "  (test certificate: browsers warn)"
+                        } else {
+                            ""
+                        },
                         if m.ok {
                             String::new()
                         } else {

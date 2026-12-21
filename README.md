@@ -177,6 +177,17 @@ Your router still has to forward ports 80 and 443 to this machine; behind carrie
 
 Keys: `a` add, `e` edit, `d` delete, `space` on/off, `r` apply now, `D` connect another DNS account. From the shell: `bastion ports`, `bastion ports sync`, `bastion apply`.
 
+## When something does not work: `!`
+
+The header shows `⚠ n problems` when the settings cannot work, and saving something that creates such a problem says so at once. Press `!` for the list; `Enter` applies the offered fix. It catches, among others:
+
+* a certificate for `*.example.org` but not `example.org`, or one from the test server;
+* a site left on plain http although a certificate covers it, or **In front** with no HTTPS site;
+* dynamic DNS on a wildcard name, a port forwarded to itself, `0.0.0.0` used as a target;
+* an app that does not answer, or a stopped (or not boot-started) background process.
+
+`c` on that screen, or `bastion doctor`, follows each website: name resolves → it is this machine → port listening → certificate → app answers → proxy serves it, and stops at the first broken link. These checks run on the server, so they cannot prove the internet can reach it.
+
 ## Updating Bastion itself
 
 `bastion update` (or `U` in the dashboard) downloads the newest release from GitHub, checks it against the release's `SHA256SUMS`, and swaps it in (both `bastion` and `bst`). Running services are not touched; the background process is restarted so it runs the new code; restart the dashboard to use the new version.

@@ -164,6 +164,8 @@ pub enum Modal {
     Confirm(String, Action),
     /// the walkthroughs (`?`)
     Guide,
+    /// problems and their fixes (`!`), with the selected one
+    Health(usize),
     Text {
         title: String,
         lines: Vec<String>,
@@ -199,6 +201,7 @@ pub struct App {
     pub sel_acct: TableState,
     pub sel_cert: TableState,
     pub sel_port: TableState,
+    pub health: crate::health::Health,
     /// lesson and step shown by the guide
     pub guide: (usize, usize),
     pub zv: net::ZonesView,
@@ -228,6 +231,8 @@ pub struct App {
 pub enum Job {
     Done(String),
     Failed(String),
+    /// the report of the end-to-end checks
+    Checked(Vec<String>),
     /// the answer to "is there a newer Bastion?"
     Update(Option<Box<bastion_core::selfupdate::Update>>),
     /// Ports were applied; `changes` still have to go into the config
@@ -282,6 +287,7 @@ impl App {
             sel_cert: sel(),
             sel_port: sel(),
             guide: (0, 0),
+            health: Default::default(),
             zv: Default::default(),
             ddns_state: Default::default(),
             git_inst: None,
@@ -321,6 +327,7 @@ impl App {
         if let Err(e) = self.cfg.save(&self.home) {
             self.say(format!("could not save config: {e:#}"), false);
         }
+        self.health.changed();
     }
 
     /// Run slow work (downloads, wg-quick) off the UI thread.
@@ -361,11 +368,19 @@ impl App {
 
     /// Called about once a second and on any event.
     pub fn tick(&mut self) {
+        crate::health::tick(self);
         while let Ok(j) = self.rx.try_recv() {
             self.busy = None;
             match j {
                 Job::Done(s) => self.say(s, true),
                 Job::Failed(s) => self.say(s, false),
+                Job::Checked(lines) => {
+                    self.modal = Modal::Text {
+                        title: "Checks (↑/↓ scroll, Esc close)".into(),
+                        lines,
+                        scroll: 0,
+                    }
+                }
                 Job::Zones { acct, res, msg } if acct == self.zv.acct => match res {
                     Ok(z) => {
                         self.zv.zones = z;
@@ -574,6 +589,10 @@ impl App {
                 crate::guide::key(self, k);
                 return;
             }
+            Modal::Health(sel) => {
+                crate::health::key(self, sel, k);
+                return;
+            }
             Modal::Form(id, mut form) => {
                 match form.key(k) {
                     Outcome::Pending => self.modal = Modal::Form(id, form),
@@ -683,6 +702,10 @@ impl App {
             }
             KeyCode::Char('?') => {
                 crate::guide::open(self);
+                return;
+            }
+            KeyCode::Char('!') => {
+                crate::health::open(self);
                 return;
             }
             KeyCode::Char('U') => {
@@ -844,6 +867,7 @@ impl App {
             }
             Modal::Form(_, form) => form.render(f, area),
             Modal::Guide => crate::guide::draw(self, f, area),
+            Modal::Health(sel) => crate::health::draw(self, f, area, *sel),
             Modal::Confirm(t, _) => {
                 let w = (t.chars().count() as u16 + 8).clamp(30, area.width);
                 let r = Rect {
@@ -914,8 +938,16 @@ impl App {
             Paragraph::new(left).style(Style::default().bg(panel_bg())),
             r,
         );
-        let right = Line::from(vec![Span::styled(format!("load {load}   up {up} "), dim())])
-            .right_aligned();
+        let mut right = vec![];
+        let n = self.health.issues.len();
+        if n > 0 {
+            right.push(Span::styled(
+                format!("⚠ {n} problem{}: press !   ", if n == 1 { "" } else { "s" }),
+                bold(warn()),
+            ));
+        }
+        right.push(Span::styled(format!("load {load}   up {up} "), dim()));
+        let right = Line::from(right).right_aligned();
         f.render_widget(
             Paragraph::new(right).style(Style::default().bg(panel_bg())),
             r,
@@ -1072,6 +1104,7 @@ impl App {
             }
             let mut h = vec![
                 ("?", "guide"),
+                ("!", "health"),
                 ("F1-F6", "goals"),
                 ("Tab/⇧Tab", "goal"),
                 ("T", "theme"),

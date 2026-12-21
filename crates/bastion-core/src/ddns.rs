@@ -91,6 +91,9 @@ impl Entry {
         if self.host.contains(char::is_whitespace) || self.host.contains('/') {
             bail!("host must be a plain name like myhome.dynv6.net");
         }
+        if self.host.contains('*') {
+            bail!("a wildcard cannot be updated: use the plain name (example.org)");
+        }
         if !self.ipv4 && self.ipv6 == V6Mode::Off {
             bail!("pick something to publish: IPv4 and/or IPv6");
         }

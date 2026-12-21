@@ -120,8 +120,24 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                         }
                     }
                 };
+                // running is not the same as working
+                let who = match v {
+                    Verdict::Web { .. } => e.hostname.trim().to_lowercase(),
+                    _ => e.name.clone(),
+                };
+                let silent = format!("{who}: nothing answers");
+                let (state, c) = if app
+                    .health
+                    .issues
+                    .iter()
+                    .any(|i| i.text.starts_with(&silent))
+                {
+                    (format!("✗ nothing answers on {}", e.target), bad())
+                } else {
+                    (state, c)
+                };
                 let (state, c) = match v {
-                    Verdict::Web { .. } if e.auto => {
+                    Verdict::Web { .. } if e.auto && !state.starts_with('✗') => {
                         let (fine, line) = auto::status(&app.home, &app.cfg, e);
                         let c = if fine {
                             good()
@@ -328,7 +344,7 @@ fn full_target(t: &str) -> String {
     if t.parse::<u16>().is_ok() {
         format!("127.0.0.1:{t}")
     } else {
-        t.to_string()
+        bastion_core::check::local_target(t)
     }
 }
 

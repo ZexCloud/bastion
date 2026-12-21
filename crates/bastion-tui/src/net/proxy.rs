@@ -101,12 +101,14 @@ fn show_up(u: &Upstream) -> String {
 fn parse_up(s: &str) -> Upstream {
     if let Some(r) = s.strip_prefix("https://") {
         Upstream {
-            location: r.trim_end_matches('/').into(),
+            location: bastion_core::check::local_target(r.trim_end_matches('/')),
             tls: true,
         }
     } else {
         Upstream {
-            location: s.trim_start_matches("http://").trim_end_matches('/').into(),
+            location: bastion_core::check::local_target(
+                s.trim_start_matches("http://").trim_end_matches('/'),
+            ),
             tls: false,
         }
     }
