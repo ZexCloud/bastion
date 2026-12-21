@@ -9,7 +9,7 @@ use crate::{
     dnsprov::{self, Account, Provider},
     paths::Home,
     ports::Expose,
-    records::{self, Rec},
+    records,
     service::{Service, Status},
 };
 use anyhow::{Result, bail};
@@ -143,26 +143,7 @@ fn ensure_name(a: &Account, host: &str, zone: &str) -> Result<()> {
     if host == zone || !matches!(a.kind, Provider::Dynv6 { .. }) {
         return Ok(());
     }
-    let Some(z) = records::zones(&a.kind)?
-        .into_iter()
-        .find(|z| z.name == zone)
-    else {
-        return Ok(());
-    };
-    let rel = host.trim_end_matches(&format!(".{zone}")).to_string();
-    let exists = records::records(&a.kind, z.id)?.iter().any(|r| {
-        r.name.eq_ignore_ascii_case(&rel) && matches!(r.typ.as_str(), "A" | "AAAA" | "CNAME")
-    });
-    if !exists {
-        let rec = Rec {
-            typ: "CNAME".into(),
-            name: rel,
-            data: format!("{zone}."),
-            ..Default::default()
-        };
-        records::add(&a.kind, z.id, &rec)?;
-    }
-    Ok(())
+    records::ensure_names(&a.kind, zone, &[host.to_string()]).map(|_| ())
 }
 
 /// Names Bastion looks after by itself: address, certificate and all.
@@ -203,6 +184,7 @@ pub fn provision(h: &Home, cfg: &Config) -> Changes {
                         ipv6: if v6 { V6Mode::Address } else { V6Mode::Off },
                         iface: String::new(),
                         enabled: true,
+                        wildcard: None,
                         auto: true,
                         group: String::new(),
                     });

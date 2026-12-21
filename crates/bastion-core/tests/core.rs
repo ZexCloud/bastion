@@ -947,6 +947,7 @@ fn health_finds_settings_that_cannot_work_and_fixes_them() {
         ipv6: Default::default(),
         iface: String::new(),
         enabled: true,
+        wildcard: None,
         auto: false,
         group: String::new(),
     };
@@ -1267,5 +1268,84 @@ fn a_certificate_can_be_switched_off_and_kept() {
     assert!(!warned(&cfg));
     acme::set_enabled(&mut cfg, 0, true);
     assert_eq!(cert_users(&h, &cfg)[&test], [host]);
+    let _ = std::fs::remove_dir_all(&h.root);
+}
+
+#[test]
+fn a_wildcard_entry_becomes_a_wildcard_record() {
+    use bastion_core::{
+        ddns::{Entry, plain_with_wildcard},
+        dnsprov::Provider,
+        records::{Rec, missing_names},
+    };
+    let dynv6 = Provider::from_kind("dynv6", "t").unwrap();
+    let mk = |s: &str| toml::from_str::<Entry>(s).unwrap();
+    let mut cfg = Config::default();
+    cfg.ddns.entries = vec![
+        mk("name='Wildcard'\nhost='*.example.org'\naccount='a'\nipv4=true"),
+        mk("name='auto-x'\nhost='example.org'\naccount='a'\nipv4=true\nauto=true"),
+    ];
+    assert!(cfg.ddns.entries[1].wants_wildcard(&dynv6), "by itself");
+    assert_eq!(plain_with_wildcard(&mut cfg, 0), 0);
+    assert_eq!(cfg.ddns.entries.len(), 1);
+    let e = &cfg.ddns.entries[0];
+    assert_eq!((e.name.as_str(), e.wildcard), ("auto-x", Some(true)));
+    assert!(e.validate().is_ok());
+    let mut off = e.clone();
+    off.wildcard = Some(false);
+    assert!(!off.wants_wildcard(&dynv6));
+
+    let names = ["*.example.org", "blog.example.org", "other.net"].map(String::from);
+    let have = [Rec {
+        typ: "AAAA".into(),
+        name: "blog".into(),
+        ..Default::default()
+    }];
+    let add = missing_names("example.org", &have, &names);
+    assert_eq!(add.len(), 1);
+    assert_eq!(
+        (&*add[0].typ, &*add[0].name, &*add[0].data),
+        ("CNAME", "*", "example.org.")
+    );
+    assert!(add[0].validate().is_ok());
+    assert!(missing_names("example.org", &add, &names[..1]).is_empty());
+}
+
+#[test]
+fn a_second_certificate_request_takes_what_the_first_one_got() {
+    use bastion_core::acme::{CertEntry, Meta, issue_and_record};
+    let h = Home {
+        root: std::env::temp_dir().join(format!("bastion-acmelock-{}", std::process::id())),
+    };
+    h.ensure().unwrap();
+    let e: CertEntry = toml::from_str(
+        "name='main'\ndomains=['example.org']\nca='letsencrypt'\nemail=''\naccount='none'",
+    )
+    .unwrap();
+    // nobody else asking: a real attempt, which fails for want of a DNS account
+    let m = issue_and_record(&h, &Config::default(), &e, &mut |_| {});
+    assert!(!m.ok && m.message.contains("no DNS account"));
+    let lock = std::fs::File::create(h.run_dir().join("acme.lock")).unwrap();
+    lock.lock().unwrap();
+    let first = std::thread::spawn({
+        let (h, e) = (h.clone(), e.clone());
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let m = Meta {
+                ok: true,
+                issued: bastion_core::ddns::now(),
+                not_after: bastion_core::ddns::now() + 1000,
+                domains: e.domains.clone(),
+                ca: e.ca.clone(),
+                ..Default::default()
+            };
+            let s = serde_json::to_string(&m).unwrap();
+            std::fs::write(e.dir(&h).join("meta.json"), s).unwrap();
+            drop(lock);
+        }
+    });
+    let m = issue_and_record(&h, &Config::default(), &e, &mut |_| {});
+    first.join().unwrap();
+    assert!(m.ok, "{}", m.message);
     let _ = std::fs::remove_dir_all(&h.root);
 }

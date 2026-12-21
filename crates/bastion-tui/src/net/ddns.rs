@@ -200,6 +200,17 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 Span::styled(format!(" {} ", e.host), bold(accent())),
                 Span::styled(format!("via {} ({kind})", e.account), dim()),
             ])];
+            if ddns::provider_of(&app.cfg, e).is_some_and(|p| e.wants_wildcard(p)) {
+                let there = state.get(&e.name).is_some_and(|s| s.names_at > 0);
+                l[0].push_span(Span::styled(
+                    format!(
+                        " · *.{} {}",
+                        e.host,
+                        if there { "✓" } else { "not added yet" }
+                    ),
+                    Style::default().fg(if there { good() } else { warn() }),
+                ));
+            }
             match state.get(&e.name) {
                 None => l.push(Line::from(Span::styled(
                     " never tried: press u to update now",
@@ -460,6 +471,16 @@ fn open_entry(app: &mut App, idx: Option<usize>) {
                     e.as_ref().is_none_or(|e| e.enabled),
                     "off pauses updates without deleting",
                 ),
+                Field::toggle(
+                    "Wildcard",
+                    match &e {
+                        Some(e) => {
+                            ddns::provider_of(&app.cfg, e).is_some_and(|p| e.wants_wildcard(p))
+                        }
+                        None => matches!(app.cfg.dns_accounts[0].kind, Provider::Dynv6 { .. }),
+                    },
+                    "every name under it leads here too (dynv6, Cloudflare)",
+                ),
             ],
         ),
     );
@@ -515,14 +536,18 @@ pub fn submit_account(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result
 }
 
 pub fn submit_entry(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
+    // "*.example.org" typed as the host means example.org with a wildcard
+    let typed = f.get(1).to_string();
+    let host = typed.trim_start_matches("*.").to_string();
     let e = Entry {
         name: f.get(0).to_string(),
-        host: f.get(1).to_string(),
+        host: host.clone(),
         account: f.get(2).to_string(),
         ipv4: f.yes(3),
         ipv6: V6Mode::parse(f.get(4)),
         iface: f.get(5).to_string(),
         enabled: f.yes(6),
+        wildcard: Some(f.yes(7) || typed != host),
         auto: false,
         group: match idx {
             Some(i) => app.cfg.ddns.entries[i].group.clone(),
@@ -544,33 +569,24 @@ pub fn submit_entry(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<(
             .any(|(i, x)| x.name == e.name && Some(i) != idx),
         "a hostname entry with that name exists",
     )?;
-    match idx {
-        Some(i) => app.cfg.ddns.entries[i] = e,
+    let mut at = match idx {
+        Some(i) => {
+            app.cfg.ddns.entries[i] = e;
+            i
+        }
         None => {
             app.cfg.ddns.entries.push(e);
-            app.sel_ddns.select(Some(app.cfg.ddns.entries.len() - 1));
+            app.cfg.ddns.entries.len() - 1
         }
+    };
+    if typed != host {
+        // the plain name may have an entry already: that one gets the wildcard
+        at = ddns::plain_with_wildcard(&mut app.cfg, at);
     }
+    app.sel_ddns.select(Some(at));
     app.save();
     // update right away so you see at once whether the provider accepts it
-    let name = match idx {
-        Some(i) => app.cfg.ddns.entries[i].name.clone(),
-        None => app
-            .cfg
-            .ddns
-            .entries
-            .last()
-            .map(|e| e.name.clone())
-            .unwrap_or_default(),
-    };
-    if let Some(e) = app
-        .cfg
-        .ddns
-        .entries
-        .iter()
-        .find(|e| e.name == name && e.enabled)
-        .cloned()
-    {
+    if let Some(e) = app.cfg.ddns.entries.get(at).filter(|e| e.enabled).cloned() {
         let (h, cfg, running) = (
             app.home.clone(),
             app.cfg.clone(),

@@ -35,7 +35,7 @@ pub enum Fix {
     RealCa {
         cert: String,
     },
-    /// dynamic DNS cannot update `*.name`: update `name`
+    /// `*.name` as a dynamic DNS host: update `name` and keep a wildcard record for it
     WildcardHost {
         entry: String,
     },
@@ -56,7 +56,7 @@ impl Fix {
             Self::FrontOff => "turn 'In front' off".into(),
             Self::AddDomain { cert, domain } => format!("add {domain} to certificate '{cert}'"),
             Self::RealCa { cert } => format!("get '{cert}' from the real Let's Encrypt"),
-            Self::WildcardHost { .. } => "update the plain name instead".into(),
+            Self::WildcardHost { .. } => "let Bastion add the wildcard record".into(),
             Self::RemovePort { name } => format!("remove the '{name}' row"),
             Self::LocalTargets => "change them to 127.0.0.1".into(),
             Self::StartDaemon => "start the background process".into(),
@@ -392,13 +392,13 @@ pub fn apply(cfg: &mut Config, fix: &Fix) -> Result<()> {
             cfg.certs[i].ca = "letsencrypt".into();
         }
         Fix::WildcardHost { entry } => {
-            let e = cfg
+            let i = cfg
                 .ddns
                 .entries
-                .iter_mut()
-                .find(|e| &e.name == entry)
+                .iter()
+                .position(|e| &e.name == entry)
                 .context("that entry is gone")?;
-            e.host = e.host.trim_start_matches("*.").to_string();
+            crate::ddns::plain_with_wildcard(cfg, i);
         }
         Fix::RemovePort { name } => cfg.ports.retain(|e| &e.name != name),
         Fix::LocalTargets => {
@@ -424,6 +424,21 @@ pub fn after(h: &Home, cfg: &Config, fix: &Fix) -> Result<String> {
         Fix::StartDaemon => {
             crate::daemon::start(h)?;
             return Ok("background process started".into());
+        }
+        Fix::WildcardHost { .. } => {
+            crate::ddns::run_due(h, cfg, true);
+            let st = crate::ddns::load_state(h);
+            let bad = |e: &&crate::ddns::Entry| {
+                e.enabled && e.wildcard == Some(true) && !st.get(&e.name).is_some_and(|s| s.ok)
+            };
+            if let Some(e) = cfg.ddns.entries.iter().find(bad) {
+                let why = st.get(&e.name).map(|s| s.message.clone());
+                anyhow::bail!("{}: {}", e.host, why.unwrap_or_default());
+            }
+            if crate::daemon::has_work(cfg) {
+                crate::daemon::start(h)?;
+            }
+            return Ok("done: the wildcard record is in place".into());
         }
         _ => {}
     }

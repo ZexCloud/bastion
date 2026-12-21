@@ -737,7 +737,33 @@ pub fn not_after(chain_pem: &str) -> Result<u64> {
 }
 
 /// [`issue`] plus bookkeeping: records success or failure in the entry's meta file.
+///
+/// One request at a time: a CA answers two requests for the same names with one and the same order,
+/// so the dashboard and the background process would spoil each other's. Whoever comes second waits
+/// and takes the certificate the first one got.
 pub fn issue_and_record(h: &Home, cfg: &Config, e: &CertEntry, log: &mut dyn FnMut(&str)) -> Meta {
+    let since = crate::ddns::now();
+    let _ = h.ensure();
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(h.run_dir().join("acme.lock"));
+    if let Ok(l) = &lock
+        && l.try_lock().is_err()
+    {
+        log("another certificate request is running, waiting for it");
+        let _ = l.lock();
+        if let Some(m) = meta(h, e)
+            && m.ok
+            && m.issued >= since
+            && m.ca == e.ca
+            && m.domains == e.domains
+        {
+            log("it brought this certificate");
+            return m;
+        }
+    }
     match issue(h, cfg, e, log) {
         Ok(m) => m,
         Err(err) => {

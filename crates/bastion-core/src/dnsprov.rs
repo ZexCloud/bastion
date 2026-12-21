@@ -190,13 +190,17 @@ fn json(r: &http::Resp) -> Result<serde_json::Value> {
 
 fn dynv6_update(token: &str, u: &Update) -> Result<String> {
     let mut answers = vec![];
+    // a test server answers both
+    let test = std::env::var("BASTION_DYNV6_API")
+        .ok()
+        .map(|b| b.trim_end_matches("/api/v2").to_string());
     // "auto" must travel over the matching IP version, hence the ipv4. host name
     if let Some(v4) = &u.ipv4 {
-        let base = if v4 == "auto" {
+        let base = test.as_deref().unwrap_or(if v4 == "auto" {
             "https://ipv4.dynv6.com"
         } else {
             "https://dynv6.com"
-        };
+        });
         let url = format!(
             "{base}/api/update?zone={}&token={}&ipv4={}",
             enc(&u.host),
@@ -207,7 +211,8 @@ fn dynv6_update(token: &str, u: &Update) -> Result<String> {
     }
     if u.ipv6.is_some() || u.ipv6_prefix.is_some() {
         let mut url = format!(
-            "https://dynv6.com/api/update?zone={}&token={}",
+            "{}/api/update?zone={}&token={}",
+            test.as_deref().unwrap_or("https://dynv6.com"),
             enc(&u.host),
             enc(token)
         );
@@ -412,6 +417,27 @@ fn cf_upsert(token: &str, zone: &str, typ: &str, name: &str, content: &str) -> R
         ),
     }
     .map(|_| ())
+}
+
+/// `*.host` as a CNAME to `host`, unless that wildcard exists already. `true` = added.
+pub(crate) fn cf_wildcard(token: &str, host: &str) -> Result<bool> {
+    let zone = cf_zone(token, host)?;
+    let name = format!("*.{host}");
+    let v = cf_call(
+        token,
+        "GET",
+        &format!("/zones/{zone}/dns_records?name={}", enc(&name)),
+        None,
+    )?;
+    let taken = v["result"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|r| matches!(r["type"].as_str(), Some("A" | "AAAA" | "CNAME")));
+    if !taken {
+        cf_upsert(token, &zone, "CNAME", &name, host)?;
+    }
+    Ok(!taken)
 }
 
 fn cf_update(token: &str, u: &Update) -> Result<String> {

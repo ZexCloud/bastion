@@ -59,6 +59,10 @@ pub struct Entry {
     pub iface: String,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Also keep a wildcard record, `*.host`, so every name under it leads here.
+    /// Unset = Bastion decides: yes for the dynv6 zones it looks after by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wildcard: Option<bool>,
     /// created for a Ports entry; removed with it
     #[serde(default)]
     pub auto: bool,
@@ -95,12 +99,70 @@ impl Entry {
             bail!("host must be a plain name like myhome.dynv6.net");
         }
         if self.host.contains('*') {
-            bail!("a wildcard cannot be updated: use the plain name (example.org)");
+            bail!(
+                "use the plain name (example.org) and turn Wildcard on; press ! to have it changed"
+            );
         }
         if !self.ipv4 && self.ipv6 == V6Mode::Off {
             bail!("pick something to publish: IPv4 and/or IPv6");
         }
         Ok(())
+    }
+
+    pub fn wants_wildcard(&self, p: &Provider) -> bool {
+        match p {
+            Provider::Dynv6 { .. } => self.wildcard.unwrap_or(self.auto),
+            Provider::Cloudflare { .. } => self.wildcard.unwrap_or(false),
+            // DuckDNS answers for every name below yours anyway; the others cannot be asked
+            _ => false,
+        }
+    }
+}
+
+/// Turn entry `i`, which says `*.name`, into what was meant: `name` with a wildcard. When `name` is
+/// already kept up to date by another entry, that one gets the wildcard and `i` goes away.
+/// Returns where the entry is now.
+pub fn plain_with_wildcard(cfg: &mut Config, i: usize) -> usize {
+    let v = &mut cfg.ddns.entries;
+    let plain = v[i].host.trim_start_matches("*.").to_string();
+    let at = match (0..v.len()).find(|j| *j != i && v[*j].host.eq_ignore_ascii_case(&plain)) {
+        Some(j) => {
+            v.remove(i);
+            if j > i { j - 1 } else { j }
+        }
+        None => i,
+    };
+    v[at].host = plain;
+    v[at].wildcard = Some(true);
+    v[at].auto = false;
+    at
+}
+
+/// Providers have been seen losing records, so look every now and then and put them back.
+const NAMES_SECS: u64 = 900;
+
+/// The records beside the address itself: the wildcard and the automatic sites' names.
+fn keep_names(cfg: &Config, e: &Entry, p: &Provider) -> Result<Vec<String>> {
+    match p {
+        Provider::Dynv6 { .. } => {
+            let mut names = crate::auto::wanted(cfg);
+            names.retain(|n| n.ends_with(&format!(".{}", e.host)));
+            if e.wants_wildcard(p) {
+                names.push(format!("*.{}", e.host));
+            }
+            if names.is_empty() {
+                return Ok(vec![]);
+            }
+            crate::records::ensure_names(p, &e.host, &names)
+        }
+        Provider::Cloudflare { token } if e.wants_wildcard(p) => {
+            Ok(if crate::dnsprov::cf_wildcard(token, &e.host)? {
+                vec![format!("*.{}", e.host)]
+            } else {
+                vec![]
+            })
+        }
+        _ => Ok(vec![]),
     }
 }
 
@@ -122,6 +184,9 @@ pub struct EntryState {
     /// What was actually sent last, for display.
     #[serde(default)]
     pub sent: String,
+    /// When the wildcard and the other names were last seen to be there (unix seconds)
+    #[serde(default)]
+    pub names_at: u64,
 }
 
 pub type State = BTreeMap<String, EntryState>;
@@ -220,6 +285,11 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                 e.ipv6,
                 e.iface
             );
+            let raw = if e.wants_wildcard(&acct.kind) {
+                raw + "|*"
+            } else {
+                raw
+            };
             next.fingerprint = format!("{:x}", Sha256::digest(raw.as_bytes()))[..16].to_string();
         }
         next.sent = [
@@ -237,12 +307,36 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
             && prev.ipv6 == next.ipv6
             && prev.prefix == next.prefix;
         // "auto" is sent every time (the provider answers "unchanged"): it is the only way to learn the address
-        if same && !force && next.ipv4 != "auto" {
+        let look = force || !same || now().saturating_sub(prev.names_at) >= NAMES_SECS;
+        let send = force || !same || next.ipv4 == "auto";
+        if !send && !look {
             return Ok(None);
         }
-        let msg = acct.kind.update(&u)?;
+        next.message = if send {
+            acct.kind.update(&u)?
+        } else {
+            prev.message.clone()
+        };
         next.ok = true;
-        next.message = msg;
+        next.names_at = prev.names_at;
+        if look {
+            match keep_names(cfg, e, &acct.kind) {
+                Ok(added) => {
+                    next.names_at = now();
+                    if !added.is_empty() {
+                        next.message = format!("{} · added {}", next.message, added.join(", "));
+                    }
+                }
+                Err(err) => {
+                    next.ok = false;
+                    next.names_at = 0;
+                    next.message = format!(
+                        "address sent ({}), but the names under it could not be checked: {err:#}",
+                        next.message
+                    );
+                }
+            }
+        }
         Ok(Some(next))
     })();
     match outcome {
@@ -262,6 +356,7 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                 prefix: prev.prefix.clone(),
                 fingerprint: prev.fingerprint.clone(),
                 sent: prev.sent.clone(),
+                names_at: prev.names_at,
             };
             state.insert(e.name.clone(), s.clone());
             save_state(h, state);

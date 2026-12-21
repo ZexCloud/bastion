@@ -134,6 +134,43 @@ pub fn records(p: &Provider, zone: u64) -> Result<Vec<Rec>> {
     Ok(out)
 }
 
+/// The names out of `names` (full ones, `*.zone` too) that have no address in `zone` yet, as
+/// CNAMEs to the zone. What exists is never touched.
+pub fn missing_names(zone: &str, have: &[Rec], names: &[String]) -> Vec<Rec> {
+    let mut out: Vec<Rec> = vec![];
+    for n in names {
+        let Some(rel) = n.strip_suffix(&format!(".{zone}")) else {
+            continue;
+        };
+        let taken = |r: &Rec| {
+            r.name.eq_ignore_ascii_case(rel) && matches!(r.typ.as_str(), "A" | "AAAA" | "CNAME")
+        };
+        if !have.iter().chain(&out).any(taken) {
+            out.push(Rec {
+                typ: "CNAME".into(),
+                name: rel.to_string(),
+                data: format!("{zone}."),
+                ..Default::default()
+            });
+        }
+    }
+    out
+}
+
+/// Make sure `names` lead to the dynv6 zone `zone`. Returns the full names that had to be added.
+pub fn ensure_names(p: &Provider, zone: &str, names: &[String]) -> Result<Vec<String>> {
+    let z = zones(p)?
+        .into_iter()
+        .find(|z| z.name.eq_ignore_ascii_case(zone))
+        .with_context(|| format!("this account has no zone {zone}"))?;
+    let mut added = vec![];
+    for r in missing_names(&z.name, &records(p, z.id)?, names) {
+        add(p, z.id, &r)?;
+        added.push(format!("{}.{}", r.name, z.name));
+    }
+    Ok(added)
+}
+
 impl Rec {
     /// Catch mistakes before they reach the provider.
     pub fn validate(&self) -> Result<()> {
