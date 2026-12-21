@@ -8,7 +8,7 @@ use crate::{
     ddns::{self, Entry, V6Mode},
     dnsprov::{self, Account, Provider},
     paths::Home,
-    ports::{Expose, Kind},
+    ports::Expose,
     records::{self, Rec},
     service::{Service, Status},
 };
@@ -168,7 +168,7 @@ fn ensure_name(a: &Account, host: &str, zone: &str) -> Result<()> {
 fn wanted(cfg: &Config) -> Vec<String> {
     cfg.ports
         .iter()
-        .filter(|e| e.enabled && e.auto && e.kind == Kind::Web)
+        .filter(|e| e.active() && e.auto && e.kind.by_name())
         .map(|e| e.hostname.trim().to_lowercase())
         .filter(|h| h.contains('.'))
         .collect()
@@ -203,6 +203,7 @@ pub fn provision(h: &Home, cfg: &Config) -> Changes {
                         iface: String::new(),
                         enabled: true,
                         auto: true,
+                        group: String::new(),
                     });
                 }
                 if !cfg.certs.iter().any(|c| c.enabled && c.covers(host)) {
@@ -219,6 +220,7 @@ pub fn provision(h: &Home, cfg: &Config) -> Changes {
                         propagation_secs: 30,
                         enabled: true,
                         auto: true,
+                        group: String::new(),
                     });
                 }
             }

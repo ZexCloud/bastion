@@ -1,5 +1,6 @@
 use super::*;
 use crate::form::Field;
+use bastion_core::groups::Class;
 use bastion_core::{
     daemon,
     ddns::{self, Entry, V6Mode},
@@ -107,12 +108,11 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let head = Row::new(
         ["Name", "Host", "Account", "Publishes", "Last result"].map(|h| Cell::from(h).style(dim())),
     );
-    let body: Vec<Row> = app
-        .cfg
-        .ddns
-        .entries
+    let vis = groups::shown(app, Class::Ddns);
+    let body: Vec<Row> = vis
         .iter()
-        .map(|e| {
+        .map(|i| {
+            let e = &app.cfg.ddns.entries[*i];
             let mut what = vec![];
             if e.ipv4 {
                 what.push("IPv4".to_string());
@@ -144,7 +144,8 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             ])
         })
         .collect();
-    if body.is_empty() {
+    if groups::nothing(app, f, right[0], Class::Ddns, "Hostnames") {
+    } else if body.is_empty() {
         f.render_widget(
             Paragraph::new(vec![
                 Line::raw(""),
@@ -158,7 +159,8 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             right[0],
         );
     } else {
-        f.render_stateful_widget(
+        groups::table(
+            f,
             Table::new(
                 body,
                 [
@@ -177,6 +179,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             )),
             right[0],
             &mut app.sel_ddns,
+            &vis,
         );
     }
 
@@ -259,7 +262,6 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
 
 pub fn key(app: &mut App, k: KeyEvent) {
     let na = app.cfg.dns_accounts.len();
-    let ne = app.cfg.ddns.entries.len();
     match k.code {
         KeyCode::Char(']') => {
             if na > 0 {
@@ -335,7 +337,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         }
         _ => {}
     }
-    if nav(&mut app.sel_ddns, ne, k) {
+    if groups::nav_shown(app, Class::Ddns, k) {
         return;
     }
     let Some(i) = cur_entry(app) else { return };
@@ -522,6 +524,10 @@ pub fn submit_entry(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<(
         iface: f.get(5).to_string(),
         enabled: f.yes(6),
         auto: false,
+        group: match idx {
+            Some(i) => app.cfg.ddns.entries[i].group.clone(),
+            None => groups::default_group(app),
+        },
     };
     e.validate()?;
     if let Some(a) = app.cfg.dns_accounts.iter().find(|a| a.name == e.account) {

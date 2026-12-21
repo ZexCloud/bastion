@@ -171,11 +171,28 @@ Bastion finds the account that controls the name, points the name at this machin
 
 Your router still has to forward ports 80 and 443 to this machine; behind carrier-grade NAT only IPv6 visitors can reach it.
 
+**No app, just a page?** See "Host your own site" below.
+
 **Anything else** (`tcp`, `udp`, `tcp+udp`): the address is the public port (`2222`, `51820`), and each port gets its own rpxy-l4 process. `tcp` on the HTTPS port plus a name (`443 mail.example.org`) shares 443 by server name and needs **In front** on the L4 tab.
 
 **Ports 80 and 443** belong to root. If Bastion is not running as root, the tab says so: press `F`, enter your sudo password once, and the proxy programs get the right to use them (`setcap cap_net_bind_service`). Reinstalling a proxy loses the right; press `F` again.
 
 Keys: `a` add, `e` edit, `d` delete, `space` on/off, `r` apply now, `D` connect another DNS account. From the shell: `bastion ports`, `bastion ports sync`, `bastion apply`.
+
+## Host your own site: `n`
+
+On the Ports tab press `n`, type a name (`hello.example.org`) and, if you like, a heading and some text. Bastion makes a folder with a first page and serves it; the name, HTTPS and the on/off switch work as for any other row. You need no web server.
+
+* **Write it:** `w` opens the page in your editor (`$VISUAL`, `$EDITOR`, nano or vi) in the embedded terminal. Or copy a finished website into the folder shown under the table (`~/.bastion/sites/<name>/`), or point **Folder** at your own.
+* **Hand over files:** a folder without an `index.html` shows a list of its files.
+* **For a while:** **Online for** closes it by itself after an hour, a day, a week... The files stay; `e` gives it more time.
+* **For a friend:** set a **Password** (any user name works). It is only ever asked for over HTTPS. The name of every site with a certificate is listed publicly, so an unusual name alone keeps nothing private.
+
+Only plain files are served (HTML, CSS, JavaScript, images, downloads), nothing runs on the server. Hidden files and links leading out of the folder are never served, and folders holding private data (your home, Bastion's own) are refused. The background process does the serving, on `127.0.0.1:8911` behind the HTTP proxy (`[sites] port` in `bastion.toml`), so install it to start at boot (`!` offers that).
+
+## Groups: `g` and `G`
+
+`G` puts the selected row into a group: type a name such as `nextcloud` or `my sites`. `g` picks what to show: everything, one group, or only what is ungrouped. The filter stays on across Ports, HTTP proxy, L4 proxy, WireGuard, DDNS and Certs, and what you add meanwhile joins that group. Names and certificates Bastion made for a row follow the row's group. In the `g` list, `r` renames or dissolves a group; a group is only a label, so nothing in it is ever deleted.
 
 ## When something does not work: `!`
 

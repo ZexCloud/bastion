@@ -31,6 +31,9 @@ pub struct Config {
     /// "Open this port" entries; Bastion derives the proxy setup from them.
     #[serde(default)]
     pub ports: Vec<crate::ports::Expose>,
+    /// Where the sites Bastion hosts itself are served (loopback).
+    #[serde(default)]
+    pub sites: crate::sites::SitesConfig,
     #[serde(default)]
     pub wireguard: WgConfig,
     #[serde(default)]

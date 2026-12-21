@@ -129,9 +129,11 @@ fn draw_detected(app: &App, f: &mut Frame, r: Rect) {
 fn draw_managed(app: &mut App, f: &mut Frame, r: Rect) {
     let cols = Layout::horizontal([Constraint::Length(26), Constraint::Min(30)]).split(r);
     let ifs = &app.cfg.wireguard.interfaces;
+    let vis = groups::shown(app, bastion_core::groups::Class::Tunnel);
     let items: Vec<ListItem> = ifs
         .iter()
         .enumerate()
+        .filter(|(i, _)| vis.contains(i))
         .map(|(i, x)| {
             let up = x.is_up();
             let on = Some(i) == app.sel_iface.selected();
@@ -154,6 +156,15 @@ fn draw_managed(app: &mut App, f: &mut Frame, r: Rect) {
 
     let Some(i) = cur(app) else {
         let _ = empty;
+        if groups::nothing(
+            app,
+            f,
+            cols[1],
+            bastion_core::groups::Class::Tunnel,
+            "WireGuard",
+        ) {
+            return;
+        }
         f.render_widget(Paragraph::new(vec![
             Line::raw(""), Line::from(Span::styled("  No WireGuard tunnels yet. Press n to create one.", bold(text()))),
             Line::from(Span::styled("  Bastion generates keys, hands out addresses, and makes a ready-to-scan QR code for each phone or laptop.", dim())),
@@ -279,7 +290,6 @@ fn draw_managed(app: &mut App, f: &mut Frame, r: Rect) {
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
-    let nif = app.cfg.wireguard.interfaces.len();
     match k.code {
         KeyCode::Char('.') => {
             app.sel_tunnel = (app.sel_tunnel + 1).min(app.tunnels.len().saturating_sub(1));
@@ -311,19 +321,15 @@ pub fn key(app: &mut App, k: KeyEvent) {
             return;
         }
         KeyCode::Char(']') => {
-            if nif > 0 {
-                app.sel_iface
-                    .select(Some((cur(app).unwrap_or(0) + 1) % nif));
-                app.sel_peer.select(Some(0));
-            }
+            let step = KeyEvent::from(KeyCode::Down);
+            groups::nav_shown(app, bastion_core::groups::Class::Tunnel, step);
+            app.sel_peer.select(Some(0));
             return;
         }
         KeyCode::Char('[') => {
-            if nif > 0 {
-                app.sel_iface
-                    .select(Some((cur(app).unwrap_or(0) + nif - 1) % nif));
-                app.sel_peer.select(Some(0));
-            }
+            let step = KeyEvent::from(KeyCode::Up);
+            groups::nav_shown(app, bastion_core::groups::Class::Tunnel, step);
+            app.sel_peer.select(Some(0));
             return;
         }
         KeyCode::Char('n') => {
@@ -492,6 +498,7 @@ pub fn submit_iface(app: &mut App, f: &mut Form) -> Result<()> {
     ifc.next_free_ip()?; // validates the address/prefix
     ifc.client_dns = f.get(4).into();
     ifc.full_tunnel = f.yes(5);
+    ifc.group = groups::default_group(app);
     app.cfg.wireguard.interfaces.push(ifc);
     app.sel_iface
         .select(Some(app.cfg.wireguard.interfaces.len() - 1));

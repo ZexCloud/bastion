@@ -84,6 +84,9 @@ pub struct App {
     pub tls: Tls,
     #[serde(default = "yes")]
     pub https_redirection: bool,
+    /// label that ties things together, see `groups`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 fn yes() -> bool {

@@ -165,10 +165,11 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
     for (e, v) in cfg.ports.iter().zip(&plan.verdicts) {
         match v {
             Verdict::Bad(m) => {
-                let fix = (e.kind != Kind::Web && forwards_to_itself(e.public_port, &e.target))
-                    .then(|| Fix::RemovePort {
+                let fix = (!e.kind.by_name() && forwards_to_itself(e.public_port, &e.target)).then(
+                    || Fix::RemovePort {
                         name: e.name.clone(),
-                    });
+                    },
+                );
                 out.push(issue(format!("{}: {m}", e.name), fix));
             }
             Verdict::Port(p) if ports::instance_status(h, *p) == Status::Stopped => {
@@ -296,8 +297,17 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
         ));
     }
 
+    let own = crate::sites::upstream(cfg);
     for (who, target) in local_targets(h, cfg) {
-        if !answers(&target) {
+        if target == own && crate::sites::has_sites(cfg) {
+            // served by the background process; when that is stopped, the entry below says so
+            if crate::daemon::status(h).is_some() && !answers(&target) {
+                out.push(issue(
+                    format!("{who}: nothing answers on {target}, where the background process serves it; see its log on the DDNS tab"),
+                    None,
+                ));
+            }
+        } else if !answers(&target) {
             out.push(issue(
                 format!("{who}: nothing answers on {target}; is the app running?"),
                 None,
@@ -308,7 +318,11 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
     if crate::daemon::has_work(cfg) {
         if crate::daemon::status(h).is_none() {
             out.push(issue(
-                "the background process is stopped, so DNS updates and certificate renewals are not happening",
+                if crate::sites::has_sites(cfg) {
+                    "the background process is stopped, so your hosted sites are down and DNS and certificates are not kept up"
+                } else {
+                    "the background process is stopped, so DNS updates and certificate renewals are not happening"
+                },
                 Some(Fix::StartDaemon),
             ));
         } else if !crate::daemon::unit_enabled() {

@@ -29,17 +29,24 @@ pub enum Kind {
     Tcp,
     Udp,
     Both,
+    /// a folder Bastion serves itself (`target` = the folder)
+    Site,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Web, Kind::Tcp, Kind::Udp, Kind::Both];
+    pub const ALL: [Kind; 5] = [Kind::Site, Kind::Web, Kind::Tcp, Kind::Udp, Kind::Both];
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Web => "web",
             Self::Tcp => "tcp",
             Self::Udp => "udp",
             Self::Both => "tcp+udp",
+            Self::Site => "site",
         }
+    }
+    /// reached by name through the HTTP proxy
+    pub fn by_name(self) -> bool {
+        matches!(self, Self::Web | Self::Site)
     }
     pub fn parse(s: &str) -> Self {
         Self::ALL
@@ -77,6 +84,25 @@ pub struct Expose {
     /// web only: also set up the DNS name and the certificate
     #[serde(default)]
     pub auto: bool,
+    /// unix seconds after which it closes by itself; 0 = never
+    #[serde(default)]
+    pub until: u64,
+    /// `site` only
+    #[serde(default)]
+    pub site: crate::sites::SiteOptions,
+    /// label that ties things together, see `groups`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
+}
+
+impl Expose {
+    pub fn expired(&self) -> bool {
+        self.until != 0 && crate::ddns::now() >= self.until
+    }
+    /// Switched on, and its time is not over.
+    pub fn active(&self) -> bool {
+        self.enabled && !self.expired()
+    }
 }
 
 /// What a single entry turned into.
@@ -157,7 +183,7 @@ pub fn plan(h: &Home, cfg: &Config) -> Plan {
     }
     for e in &cfg.ports {
         let v = (|| -> Result<Verdict, String> {
-            if !e.enabled {
+            if !e.active() {
                 return Ok(Verdict::Disabled);
             }
             if e.name.trim().is_empty() {
@@ -168,11 +194,15 @@ pub fn plan(h: &Home, cfg: &Config) -> Plan {
                 return Err("another entry has this name".into());
             }
             names.push(k.clone());
-            if split_target(&e.target).is_none() {
+            if e.kind == Kind::Site {
+                if !std::path::Path::new(&e.target).is_dir() {
+                    return Err(format!("the folder {} does not exist", e.target));
+                }
+            } else if split_target(&e.target).is_none() {
                 return Err(format!("target '{}' must look like host:port", e.target));
             }
             let host = e.hostname.trim().to_lowercase();
-            if e.kind == Kind::Web {
+            if e.kind.by_name() {
                 if host.is_empty() {
                     return Err("a web entry needs a hostname".into());
                 }
@@ -189,7 +219,11 @@ pub fn plan(h: &Home, cfg: &Config) -> Plan {
                     name: format!("auto-{k}"),
                     server_name: host,
                     upstreams: vec![Upstream {
-                        location: e.target.trim().to_string(),
+                        location: if e.kind == Kind::Site {
+                            crate::sites::upstream(cfg)
+                        } else {
+                            e.target.trim().to_string()
+                        },
                         tls: false,
                     }],
                     load_balance: Default::default(),
@@ -197,6 +231,7 @@ pub fn plan(h: &Home, cfg: &Config) -> Plan {
                         cert: c.name.clone(),
                     }),
                     https_redirection: true,
+                    group: String::new(),
                 });
                 return Ok(Verdict::Web {
                     https: cert.is_some(),
@@ -231,6 +266,7 @@ pub fn plan(h: &Home, cfg: &Config) -> Plan {
                     load_balance: Default::default(),
                     server_names: vec![host],
                     alpn: vec![],
+                    group: String::new(),
                 });
                 return Ok(Verdict::Shared);
             }
@@ -597,6 +633,7 @@ pub fn describe(h: &Home, cfg: &Config) -> Vec<String> {
         .zip(&p.verdicts)
         .map(|(e, v)| {
             let state = match v {
+                Verdict::Disabled if e.enabled => "time is over".to_string(),
                 Verdict::Disabled => "off".to_string(),
                 Verdict::Bad(m) => format!("not applied: {m}"),
                 Verdict::Web { https } => format!(
@@ -619,10 +656,15 @@ pub fn describe(h: &Home, cfg: &Config) -> Vec<String> {
                 ),
             };
             format!(
-                "{:<14} {:<8} -> {:<24} {state}",
+                "{:<14} {:<8} -> {:<24} {state}{}",
                 e.name,
                 e.kind.as_str(),
-                e.target
+                e.target,
+                if e.group.is_empty() {
+                    String::new()
+                } else {
+                    format!("  [{}]", e.group)
+                }
             )
         })
         .collect()

@@ -1,5 +1,6 @@
 use super::*;
 use crate::form::Field;
+use bastion_core::groups::Class;
 use bastion_core::proxy::{App as Site, LoadBalance, Tls, Upstream};
 use ratatui::widgets::{Cell, Row, Table};
 
@@ -39,10 +40,11 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let head = Row::new(
         ["Site", "Domain", "TLS", "Upstreams", "Balance"].map(|h| Cell::from(h).style(dim())),
     );
-    let body: Vec<Row> = p
-        .apps
+    let vis = groups::shown(app, Class::App);
+    let body: Vec<Row> = vis
         .iter()
-        .map(|a| {
+        .map(|i| {
+            let a = &p.apps[*i];
             let tls_c = match a.tls {
                 Tls::Off => warn(),
                 _ => good(),
@@ -66,10 +68,12 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         "Sites ({})   n new · e edit · d delete · p ports/ACME email · s start/stop · i install",
         p.apps.len()
     );
-    if body.is_empty() {
+    if groups::nothing(app, f, rows[1], Class::App, &title) {
+    } else if body.is_empty() {
         f.render_widget(Paragraph::new(vec![Line::raw(""), Line::from(Span::styled("  No sites yet. Press n to publish your first one:", bold(text()))), Line::from(Span::styled("  domain → where the app really runs, with HTTPS from Let's Encrypt in one step.", dim()))]).block(panel(title, true)), rows[1]);
     } else {
-        f.render_stateful_widget(
+        groups::table(
+            f,
             Table::new(
                 body,
                 [
@@ -85,6 +89,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             .block(panel(title, true)),
             rows[1],
             &mut app.sel_app,
+            &vis,
         );
     }
     log_panel(app, Service::Rpxy, rows[2], f);
@@ -116,7 +121,7 @@ fn parse_up(s: &str) -> Upstream {
 
 pub fn key(app: &mut App, k: KeyEvent) {
     let n = app.cfg.proxy.apps.len();
-    if nav(&mut app.sel_app, n, k) {
+    if groups::nav_shown(app, Class::App, k) {
         return;
     }
     let sel = app.sel_app.selected();
@@ -298,6 +303,10 @@ pub fn submit_app(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()>
         load_balance: lb,
         tls,
         https_redirection: f.yes(7),
+        group: match idx {
+            Some(i) => app.cfg.proxy.apps[i].group.clone(),
+            None => groups::default_group(app),
+        },
     };
     match idx {
         Some(i) => app.cfg.proxy.apps[i] = site,

@@ -36,8 +36,9 @@ fn step(
     }
 }
 
-const LESSONS: [&str; 6] = [
-    "Put a website online",
+const LESSONS: [&str; 7] = [
+    "Host your own page",
+    "Put an app online (blog, dashboard...)",
     "Open SSH, a game or another port",
     "Your own VPN (WireGuard)",
     "Host your own git",
@@ -53,6 +54,55 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
     let git = Some((Module::Git, NetTab::Overview));
     match lesson {
         0 => {
+            let site = c
+                .ports
+                .iter()
+                .find(|e| e.active() && e.kind == ports::Kind::Site);
+            let https = site.is_some_and(|e| {
+                c.certs.iter().any(|x| {
+                    x.covers(&e.hostname.to_lowercase()) && acme::meta(h, x).is_some_and(|m| m.ok)
+                })
+            });
+            vec![
+                step(
+                    "Connect your DNS (once)",
+                    Some(!c.dns_accounts.is_empty()),
+                    net(NetTab::Ports),
+                    "On the Ports tab press D. Pick your provider and paste its token.\n\ndynv6: sign in at dynv6.com, open Keys, and create an HTTP token.",
+                ),
+                step(
+                    "Host the page",
+                    Some(site.is_some()),
+                    net(NetTab::Ports),
+                    "On the Ports tab press n.\nAddress: the name, e.g. letter.yourname.dynv6.net\nHeading and Text: what the page says. Leave Folder empty.\nOnline for: pick a time if you only want to share it for a while.\nPassword: if only a friend should see it.\n\nThe name of a site with HTTPS is listed publicly (every certificate is), so a password is what keeps a page private.",
+                ),
+                step(
+                    "Let the proxy use ports 80 and 443",
+                    Some(site.is_some() && running(Service::Rpxy)),
+                    net(NetTab::Ports),
+                    "If the Ports tab says 'Not allowed to use port 80', press F and type your sudo password.\nIf the HTTP proxy is not installed, press i on the HTTP proxy tab first.",
+                ),
+                step(
+                    "Forward the ports on your router",
+                    None,
+                    None,
+                    "Forward TCP 80 and TCP/UDP 443 to this machine's LAN address (Overview tab). Once for all sites.\nBehind carrier-grade NAT this is not possible; then only visitors with IPv6 can reach you.",
+                ),
+                step(
+                    "Wait for the certificate",
+                    Some(https),
+                    net(NetTab::Ports),
+                    "About a minute; the row then says HTTPS ✓. If the page does not open, press ! and then c.",
+                ),
+                step(
+                    "Make it yours",
+                    None,
+                    net(NetTab::Ports),
+                    "w opens the page in an editor. Or copy a finished website into the folder shown under the table.\nDelete index.html and visitors get a list of the files instead: an easy way to hand someone a few files.",
+                ),
+            ]
+        }
+        1 => {
             let webs: Vec<_> = c
                 .ports
                 .iter()
@@ -102,11 +152,11 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                 ),
             ]
         }
-        1 => {
+        2 => {
             let own: Vec<_> = c
                 .ports
                 .iter()
-                .filter(|e| e.enabled && e.kind != ports::Kind::Web)
+                .filter(|e| e.enabled && !e.kind.by_name())
                 .collect();
             let open = own
                 .iter()
@@ -138,7 +188,7 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                 ),
             ]
         }
-        2 => {
+        3 => {
             let ifs = &c.wireguard.interfaces;
             vec![
                 step(
@@ -167,7 +217,7 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                 ),
             ]
         }
-        3 => vec![
+        4 => vec![
             step(
                 "Install girust",
                 Some(Service::Girust.binary(h).is_some()),
@@ -193,7 +243,7 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                 "Press c and set Domain, e.g. git.yourname.dynv6.net. Without it, open the 'from LAN' address shown on the screen.",
             ),
         ],
-        4 => {
+        5 => {
             let st = ddns::load_state(h);
             vec![
                 step(

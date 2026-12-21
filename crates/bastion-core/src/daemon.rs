@@ -86,7 +86,11 @@ pub fn tail_log(h: &Home, n: usize) -> Vec<String> {
 
 /// True when there is anything for the daemon to do.
 pub fn has_work(cfg: &Config) -> bool {
-    cfg.ddns.entries.iter().any(|e| e.enabled) || cfg.certs.iter().any(|c| c.enabled)
+    cfg.ddns.entries.iter().any(|e| e.enabled)
+        || cfg.certs.iter().any(|c| c.enabled)
+        || crate::sites::has_sites(cfg)
+        // something has to close them when their time is over
+        || cfg.ports.iter().any(|e| e.active() && e.until != 0)
 }
 
 fn stamp() -> String {
@@ -160,14 +164,58 @@ pub fn tick(h: &Home) {
     }
 }
 
+/// Host the sites as soon as there are any; on its own thread, so a slow certificate request never
+/// keeps a page waiting.
+fn serve_sites(h: &Home) {
+    let mut last = String::new();
+    loop {
+        if let Ok(cfg) = Config::load(h)
+            && crate::sites::has_sites(&cfg)
+            && let Err(e) = crate::sites::run(h, cfg.sites.port)
+        {
+            let e = format!("{e:#}");
+            if e != last {
+                println!("{} sites: FAILED {e}", stamp());
+                last = e;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+/// Close rows whose time ran out since the last look.
+fn close_expired(h: &Home, over: &mut Option<Vec<String>>) {
+    let Ok(cfg) = Config::load(h) else { return };
+    let now: Vec<String> = cfg
+        .ports
+        .iter()
+        .filter(|e| e.enabled && e.expired())
+        .map(|e| e.name.clone())
+        .collect();
+    // `None` = just started: something may have ended while nobody was watching
+    let news = over
+        .as_ref()
+        .map_or(!now.is_empty(), |o| now.iter().any(|n| !o.contains(n)));
+    if news {
+        for l in crate::ports::sync(h, &cfg).1 {
+            println!("{} time is over: {l}", stamp());
+        }
+    }
+    *over = Some(now);
+}
+
 /// Blocks forever. Re-reads bastion.toml every round so dashboard changes apply at once.
 pub fn run(h: &Home) -> Result<()> {
     h.ensure()?;
     // own pidfile, so this also works when systemd (not `start`) launched us
     std::fs::write(pid_path(h), std::process::id().to_string())?;
     println!("{} daemon started (pid {})", stamp(), std::process::id());
+    let home = h.clone();
+    std::thread::spawn(move || serve_sites(&home));
+    let mut over: Option<Vec<String>> = None;
     loop {
         tick(h);
+        close_expired(h, &mut over);
         std::thread::sleep(std::time::Duration::from_secs(15));
     }
 }

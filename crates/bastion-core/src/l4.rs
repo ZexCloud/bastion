@@ -87,6 +87,9 @@ pub struct Route {
     pub server_names: Vec<String>,
     #[serde(default)]
     pub alpn: Vec<String>,
+    /// label that ties things together, see `groups`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

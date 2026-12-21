@@ -128,13 +128,16 @@ pub enum FormId {
     DdnsSettings,
     Cert(Option<usize>),
     Port(Option<usize>),
+    Site(Option<usize>),
+    Group(bastion_core::groups::Class, usize),
+    GroupRename(String),
     Updates,
     /// the sudo password, asked for when the update has to write a root-owned folder
     Sudo(Box<bastion_core::selfupdate::Update>),
     RemoteRec(Option<usize>),
     RemoteZone,
-    /// `true` = open the new-entry form afterwards
-    ConnectDns(bool),
+    /// what to open afterwards: `true` = host a site, `false` = open a port
+    ConnectDns(Option<bool>),
     SudoPorts,
 }
 
@@ -166,6 +169,8 @@ pub enum Modal {
     Guide,
     /// problems and their fixes (`!`), with the selected one
     Health(usize),
+    /// which group to look at (`g`)
+    Groups(usize),
     Text {
         title: String,
         lines: Vec<String>,
@@ -202,6 +207,7 @@ pub struct App {
     pub sel_cert: TableState,
     pub sel_port: TableState,
     pub health: crate::health::Health,
+    pub filter: bastion_core::groups::Filter,
     /// lesson and step shown by the guide
     pub guide: (usize, usize),
     pub zv: net::ZonesView,
@@ -288,6 +294,7 @@ impl App {
             sel_port: sel(),
             guide: (0, 0),
             health: Default::default(),
+            filter: Default::default(),
             zv: Default::default(),
             ddns_state: Default::default(),
             git_inst: None,
@@ -593,6 +600,10 @@ impl App {
                 crate::health::key(self, sel, k);
                 return;
             }
+            Modal::Groups(sel) => {
+                net::groups::key_modal(self, sel, k);
+                return;
+            }
             Modal::Form(id, mut form) => {
                 match form.key(k) {
                     Outcome::Pending => self.modal = Modal::Form(id, form),
@@ -868,6 +879,7 @@ impl App {
             Modal::Form(_, form) => form.render(f, area),
             Modal::Guide => crate::guide::draw(self, f, area),
             Modal::Health(sel) => crate::health::draw(self, f, area, *sel),
+            Modal::Groups(sel) => net::groups::draw_modal(self, f, area, *sel),
             Modal::Confirm(t, _) => {
                 let w = (t.chars().count() as u16 + 8).clamp(30, area.width);
                 let r = Rect {

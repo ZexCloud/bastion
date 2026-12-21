@@ -62,6 +62,9 @@ pub struct Interface {
     /// Route all client traffic (full tunnel) vs only the VPN subnet.
     #[serde(default)]
     pub full_tunnel: bool,
+    /// label that ties things together, see `groups`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
     #[serde(default)]
     pub peers: Vec<Peer>,
 }
@@ -83,6 +86,7 @@ impl Interface {
             public_endpoint: endpoint.into(),
             client_dns: "1.1.1.1".into(),
             full_tunnel: true,
+            group: String::new(),
             peers: vec![],
         }
     }

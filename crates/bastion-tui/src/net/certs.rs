@@ -1,5 +1,6 @@
 use super::*;
 use crate::form::Field;
+use bastion_core::groups::Class;
 use bastion_core::{
     acme::{self, CAS, CertEntry},
     daemon,
@@ -58,11 +59,14 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let head = Row::new(
         ["Name", "Domains", "CA", "Expires", "Status"].map(|h| Cell::from(h).style(dim())),
     );
-    let body: Vec<Row> = app
-        .cfg
-        .certs
+    if groups::nothing(app, f, rows[1], Class::Cert, "Certificates") {
+        return;
+    }
+    let vis = groups::shown(app, Class::Cert);
+    let body: Vec<Row> = vis
         .iter()
-        .map(|c| {
+        .map(|i| {
+            let c = &app.cfg.certs[*i];
             let m = acme::meta(&app.home, c);
             let (exp, ec) = match &m {
                 Some(m) if m.not_after > 0 => {
@@ -98,7 +102,8 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             ])
         })
         .collect();
-    f.render_stateful_widget(
+    groups::table(
+        f,
         Table::new(
             body,
             [
@@ -117,6 +122,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         )),
         rows[1],
         &mut app.sel_cert,
+        &vis,
     );
 }
 
@@ -124,7 +130,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
     if k.code == KeyCode::Char('a') {
         return open(app, None);
     }
-    if nav(&mut app.sel_cert, app.cfg.certs.len(), k) {
+    if groups::nav_shown(app, Class::Cert, k) {
         return;
     }
     let Some(i) = cur(app) else { return };
@@ -260,6 +266,10 @@ pub fn submit(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
         propagation_secs: secs,
         enabled: f.yes(9),
         auto: false,
+        group: match idx {
+            Some(i) => app.cfg.certs[i].group.clone(),
+            None => groups::default_group(app),
+        },
     };
     c.validate()?;
     let acct = app.cfg.dns_accounts.iter().find(|a| a.name == c.account);

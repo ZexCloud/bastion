@@ -1,11 +1,13 @@
 mod certs;
 mod ddns;
 mod dns;
+pub mod groups;
 mod l4;
 mod ns;
 mod overview;
 mod ports;
 mod proxy;
+mod sites;
 mod wg;
 mod zones;
 pub use zones::{ZonesView, autoload as zones_autoload};
@@ -26,6 +28,7 @@ use ratatui::{
 };
 
 pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
+    groups::reselect(app);
     let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(5)]).split(r);
     let titles: Vec<Line> = NetTab::ALL
         .iter()
@@ -40,6 +43,16 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             .divider(Span::styled("│", Style::default().fg(border()))),
         rows[0],
     );
+    if app.tab == NetTab::Overview || groups::class(app.tab).is_some() {
+        f.render_widget(
+            Paragraph::new(groups::status_line(app)),
+            Rect {
+                y: rows[0].y + 1,
+                height: 1,
+                ..rows[0]
+            },
+        );
+    }
     match app.tab {
         NetTab::Overview => overview::draw(app, f, rows[1]),
         NetTab::Ports => ports::draw(app, f, rows[1]),
@@ -55,6 +68,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
+    groups::reselect(app);
     let idx = NetTab::ALL.iter().position(|t| *t == app.tab).unwrap() as i32;
     let n = NetTab::ALL.len() as i32;
     match k.code {
@@ -70,6 +84,8 @@ pub fn key(app: &mut App, k: KeyEvent) {
             app.tab = NetTab::ALL[c as usize - '1' as usize];
             return;
         }
+        KeyCode::Char('g') => return groups::open(app),
+        KeyCode::Char('G') => return groups::assign(app),
         KeyCode::Char('0') => {
             app.tab = NetTab::ALL[9];
             return;
@@ -111,6 +127,9 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::RemoteZone => zones::submit_zone(app, form),
         FormId::ConnectDns(then_add) => ports::submit_connect(app, *then_add, form),
         FormId::SudoPorts => ports::submit_sudo(app, form),
+        FormId::Site(i) => sites::submit(app, *i, form),
+        FormId::Group(c, i) => groups::submit_assign(app, *c, *i, form),
+        FormId::GroupRename(old) => groups::submit_rename(app, old, form),
         FormId::Port(i) => ports::submit(app, *i, form),
         FormId::DdnsSettings => ddns::submit_settings(app, form),
         FormId::IfaceFilter => overview::submit_filter(app, form),

@@ -20,6 +20,7 @@ fn rpxy_config_is_valid_toml_and_shaped_right() {
         load_balance: LoadBalance::RoundRobin,
         tls: Tls::Acme,
         https_redirection: true,
+        group: String::new(),
     });
     assert!(c.validate().is_empty());
     let s = c.render(&home());
@@ -49,6 +50,7 @@ fn acme_without_email_is_rejected() {
         load_balance: LoadBalance::None,
         tls: Tls::Acme,
         https_redirection: true,
+        group: String::new(),
     });
     assert!(!c.validate().is_empty());
 }
@@ -63,6 +65,7 @@ fn l4_config_renders() {
         load_balance: L4Balance::None,
         server_names: vec![],
         alpn: vec![],
+        group: String::new(),
     });
     c.routes.push(Route {
         name: "web".into(),
@@ -71,6 +74,7 @@ fn l4_config_renders() {
         load_balance: L4Balance::SourceIp,
         server_names: vec!["a.example".into()],
         alpn: vec!["h2".into()],
+        group: String::new(),
     });
     let v: toml::Value = toml::from_str(&c.render(None)).unwrap();
     assert_eq!(
@@ -471,6 +475,7 @@ fn certificate_entries_validate_cover_and_schedule() {
         propagation_secs: 30,
         enabled: true,
         auto: false,
+        group: String::new(),
     };
     let e = mk(&["example.org", "*.example.org"]);
     assert!(e.validate().is_ok());
@@ -512,6 +517,7 @@ fn managed_cert_renders_file_paths_in_rpxy_config() {
         },
         load_balance: Default::default(),
         https_redirection: true,
+        group: String::new(),
     });
     let out = p.render(&h);
     assert!(
@@ -541,6 +547,7 @@ fn renewal_window_is_a_third_of_short_lifetimes() {
         propagation_secs: 1,
         enabled: true,
         auto: false,
+        group: String::new(),
     };
     std::fs::create_dir_all(e.dir(&h)).unwrap();
     std::fs::write(e.cert_path(&h), "x").unwrap();
@@ -653,6 +660,7 @@ fn l4_in_front_moves_rpxy_off_the_public_port() {
         },
         load_balance: Default::default(),
         https_redirection: true,
+        group: String::new(),
     });
     let r = p.render_for(&h, Some(8443));
     assert!(
@@ -720,6 +728,9 @@ fn ex(
         hostname: host.into(),
         enabled: true,
         auto: false,
+        until: 0,
+        site: Default::default(),
+        group: String::new(),
     }
 }
 
@@ -911,6 +922,7 @@ fn health_finds_settings_that_cannot_work_and_fixes_them() {
         load_balance: LoadBalance::None,
         tls: Tls::Off,
         https_redirection: true,
+        group: String::new(),
     });
     cfg.certs.push(CertEntry {
         name: "main".into(),
@@ -925,6 +937,7 @@ fn health_finds_settings_that_cannot_work_and_fixes_them() {
         propagation_secs: 30,
         enabled: true,
         auto: false,
+        group: String::new(),
     });
     let wild = Entry {
         name: "w".into(),
@@ -935,6 +948,7 @@ fn health_finds_settings_that_cannot_work_and_fixes_them() {
         iface: String::new(),
         enabled: true,
         auto: false,
+        group: String::new(),
     };
     assert!(wild.validate().is_err());
     cfg.ddns.entries.push(wild);
@@ -976,4 +990,186 @@ fn health_finds_settings_that_cannot_work_and_fixes_them() {
         "{left:?}"
     );
     let _ = std::fs::remove_dir_all(&h.root);
+}
+
+fn http(port: u16, req: &str) -> String {
+    use std::io::{Read, Write};
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(s, "{req}\r\nConnection: close\r\n\r\n").unwrap();
+    let mut out = vec![];
+    s.read_to_end(&mut out).unwrap();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[test]
+fn hosted_sites_serve_only_what_they_should() {
+    use bastion_core::{ports::Kind, sites};
+    let h = Home {
+        root: std::env::temp_dir().join(format!("bastion-sites-{}", std::process::id())),
+    };
+    let _ = std::fs::remove_dir_all(&h.root);
+    let dir = |n: &str| sites::default_folder(&h, n);
+    sites::starter(&dir("hi.example.org"), "Hi <b>", "a & b").unwrap();
+    let files = dir("files.example.org");
+    std::fs::create_dir_all(files.join("sub dir")).unwrap();
+    std::fs::write(files.join("a b#.txt"), "hello file").unwrap();
+    std::fs::write(files.join(".hidden"), "SECRET").unwrap();
+    std::fs::write(h.root.join("outside.txt"), "SECRET").unwrap();
+    std::os::unix::fs::symlink(h.root.join("outside.txt"), files.join("link.txt")).unwrap();
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut cfg = Config::default();
+    cfg.sites.port = port;
+    let site = |host: &str, folder: &std::path::Path| {
+        ex(host, Kind::Site, 0, folder.to_str().unwrap(), host)
+    };
+    cfg.ports = vec![
+        site("hi.example.org", &dir("hi.example.org")),
+        site("files.example.org", &files),
+        site("private.example.org", &files),
+        site("over.example.org", &files),
+        site("off.example.org", &files),
+    ];
+    cfg.ports[2].site.password = "pw:1".into();
+    cfg.ports[3].until = 1;
+    cfg.ports[4].enabled = false;
+    cfg.save(&h).unwrap();
+    let h2 = h.clone();
+    std::thread::spawn(move || sites::run(&h2, port));
+    for _ in 0..100 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    let get = |host: &str, path: &str, extra: &str| {
+        http(port, &format!("GET {path} HTTP/1.1\r\nHost: {host}{extra}"))
+    };
+    let r = get("HI.example.org:80", "/", "");
+    assert!(
+        r.starts_with("HTTP/1.1 200") && r.contains("text/html"),
+        "{r}"
+    );
+    assert!(r.contains("Hi &lt;b&gt;") && r.contains("a &amp; b"), "{r}");
+
+    let r = get("files.example.org", "/", "");
+    assert!(
+        r.contains("./a%20b%23.txt") && r.contains("sub dir/"),
+        "{r}"
+    );
+    assert!(!r.contains("hidden"), "{r}");
+    let r = get("files.example.org", "/a%20b%23.txt", "");
+    assert!(r.contains("text/plain") && r.ends_with("hello file"), "{r}");
+    let r = get("files.example.org", "/a%20b%23.txt", "\r\nRange: bytes=6-9");
+    assert!(r.starts_with("HTTP/1.1 206") && r.ends_with("file"), "{r}");
+    let r = get("files.example.org", "//evil.example/%2e%2e/sub%20dir", "");
+    assert!(!r.contains("//evil"), "{r}");
+    let r = get("files.example.org", "/sub%20dir", "");
+    assert!(r.contains("location: ./sub%20dir/"), "{r}");
+    for bad in [
+        "/.hidden",
+        "/%2ehidden",
+        "/link.txt",
+        "/../outside.txt",
+        "/%2e%2e/%2e%2e/outside.txt",
+        "/..%2f..%2foutside.txt",
+        "/../../bastion.toml",
+        "/nope",
+    ] {
+        let r = get("files.example.org", bad, "");
+        assert!(
+            r.starts_with("HTTP/1.1 404") && !r.contains("SECRET"),
+            "{bad}: {r}"
+        );
+    }
+
+    // password: never over plain http, then only with the right one
+    let tls = "\r\nX-Forwarded-Proto: https";
+    assert!(get("private.example.org", "/", "").starts_with("HTTP/1.1 403"));
+    assert!(get("private.example.org", "/", tls).starts_with("HTTP/1.1 401"));
+    use base64::Engine;
+    let auth = |p: &str| {
+        let v = base64::engine::general_purpose::STANDARD.encode(format!("me:{p}"));
+        format!("{tls}\r\nAuthorization: Basic {v}")
+    };
+    assert!(get("private.example.org", "/", &auth("no")).starts_with("HTTP/1.1 401"));
+    assert!(get("private.example.org", "/", &auth("pw:1")).starts_with("HTTP/1.1 200"));
+
+    assert!(get("over.example.org", "/", "").starts_with("HTTP/1.1 410"));
+    assert!(get("off.example.org", "/", "").starts_with("HTTP/1.1 404"));
+    assert!(get("other.example.org", "/", "").starts_with("HTTP/1.1 404"));
+    assert!(
+        http(
+            port,
+            "POST / HTTP/1.1\r\nHost: hi.example.org\r\nContent-Length: 0"
+        )
+        .starts_with("HTTP/1.1 405")
+    );
+
+    // a change in bastion.toml counts from the next request on
+    cfg.ports[4].enabled = true;
+    cfg.save(&h).unwrap();
+    assert!(get("off.example.org", "/", "").starts_with("HTTP/1.1 200"));
+
+    // the plan sends them to the site server, except those that are over or have no folder
+    std::fs::remove_dir_all(dir("hi.example.org")).unwrap();
+    let p = bastion_core::ports::plan(&h, &cfg);
+    assert!(matches!(&p.verdicts[0], bastion_core::ports::Verdict::Bad(m) if m.contains("folder")));
+    assert_eq!(p.verdicts[3], bastion_core::ports::Verdict::Disabled);
+    assert_eq!(p.apps[0].upstreams[0].location, format!("127.0.0.1:{port}"));
+
+    // folders with private things in them are refused
+    for bad in [
+        "/".to_string(),
+        std::env::var("HOME").unwrap(),
+        h.root.display().to_string(),
+        h.root.join("sites").display().to_string(),
+        "relative".into(),
+        "/does/not/exist".into(),
+    ] {
+        assert!(sites::check_folder(&h, &bad).is_err(), "{bad}");
+    }
+    assert!(sites::check_folder(&h, files.to_str().unwrap()).is_ok());
+    let _ = std::fs::remove_dir_all(&h.root);
+}
+
+#[test]
+fn groups_filter_and_follow_what_was_made_automatically() {
+    use bastion_core::{
+        groups::{self, Class, Filter},
+        ports::Kind,
+    };
+    let mut cfg = Config::default();
+    cfg.ports = vec![
+        ex("cloud", Kind::Web, 0, "127.0.0.1:1", "cloud.example.org"),
+        ex("blog", Kind::Web, 0, "127.0.0.1:2", "blog.example.org"),
+        ex("ssh", Kind::Tcp, 2222, "10.0.0.2:22", ""),
+    ];
+    cfg.ports[0].group = "nextcloud".into();
+    cfg.ports[1].group = "sites".into();
+    let zone: bastion_core::ddns::Entry =
+        toml::from_str("name='z'\nhost='example.org'\naccount='a'\nipv4=true\nauto=true").unwrap();
+    cfg.ddns.entries = vec![zone.clone(), zone];
+    cfg.ddns.entries[1].auto = false;
+    let g = |s: &str| Filter::Group(s.into());
+
+    assert_eq!(groups::names(&cfg), ["nextcloud", "sites"]);
+    assert_eq!(groups::shown(&cfg, Class::Port, &g("sites")), [1]);
+    assert_eq!(groups::shown(&cfg, Class::Port, &Filter::Ungrouped), [2]);
+    // the shared zone belongs to both; the hand-made entry to neither
+    assert_eq!(groups::shown(&cfg, Class::Ddns, &g("sites")), [0]);
+    assert_eq!(groups::shown(&cfg, Class::Ddns, &g("nextcloud")), [0]);
+    assert_eq!(groups::shown(&cfg, Class::Ddns, &Filter::Ungrouped), [1]);
+    assert_eq!(groups::tidy(&cfg, " NextCloud "), "nextcloud");
+
+    // survives saving, and old configs without the field still load
+    let back: Config = toml::from_str(&toml::to_string(&cfg).unwrap()).unwrap();
+    assert_eq!(back.ports[0].group, "nextcloud");
+    groups::rename(&mut cfg, "sites", "");
+    assert_eq!(groups::names(&cfg), ["nextcloud"]);
+    assert_eq!(cfg.ports.len(), 3);
 }

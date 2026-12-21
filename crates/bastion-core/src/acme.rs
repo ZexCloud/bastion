@@ -65,6 +65,9 @@ pub struct CertEntry {
     /// created for a Ports entry; removed with it. Editing it by hand makes it yours.
     #[serde(default)]
     pub auto: bool,
+    /// label that ties things together, see `groups`
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub group: String,
 }
 
 impl CertEntry {

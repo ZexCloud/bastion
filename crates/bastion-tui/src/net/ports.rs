@@ -1,5 +1,6 @@
 use super::*;
 use crate::form::Field;
+use bastion_core::groups::Class;
 use bastion_core::{
     auto,
     dnsprov::{Account, Provider},
@@ -70,31 +71,35 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         f.render_widget(
             Paragraph::new(vec![
                 Line::raw(""),
-                Line::from(Span::styled("  Nothing opened yet. Press a.", bold(text()))),
+                Line::from(Span::styled("  Press n to host a page of your own: a welcome page, a letter, some files for a friend.", bold(text()))),
                 Line::raw(""),
-                Line::from(Span::styled("  A website:   web   blog.example.org   goes to 2368     (name and HTTPS are set up for you)", dim())),
+                Line::from(Span::styled("  Press a for a program that already runs, or any other port:", bold(text()))),
+                Line::raw(""),
+                Line::from(Span::styled("  An app:      web   blog.example.org   goes to 2368     (name and HTTPS are set up for you)", dim())),
                 Line::from(Span::styled("  SSH:         tcp   2222               goes to 10.0.0.2:22", dim())),
                 Line::from(Span::styled("  WireGuard:   udp   51820              goes to 51820", dim())),
             ])
-            .block(panel("Open ports   a add", true)),
+            .block(panel("n host a site · a open a port or app", true)),
             rows[1],
         );
+    } else if groups::nothing(app, f, rows[1], Class::Port, "Ports") {
     } else {
         let head = Row::new(
-            ["Name", "Address", "Type", "Goes to", "State"].map(|h| Cell::from(h).style(dim())),
+            ["Name", "Address", "Type", "Goes to", "Group", "State"]
+                .map(|h| Cell::from(h).style(dim())),
         );
-        let body: Vec<Row> = app
-            .cfg
-            .ports
+        let vis = groups::shown(app, Class::Port);
+        let body: Vec<Row> = vis
             .iter()
-            .zip(&plan.verdicts)
+            .map(|i| (&app.cfg.ports[*i], &plan.verdicts[*i]))
             .map(|(e, v)| {
                 let public = match (e.kind, v) {
-                    (Kind::Web, _) => e.hostname.clone(),
+                    (Kind::Web | Kind::Site, _) => e.hostname.clone(),
                     (_, Verdict::Shared) => format!("{} {}", e.public_port, e.hostname),
                     _ => e.public_port.to_string(),
                 };
                 let (state, c) = match v {
+                    Verdict::Disabled if e.enabled => ("time is over".to_string(), dim_c()),
                     Verdict::Disabled => ("off".to_string(), dim_c()),
                     Verdict::Bad(m) => (format!("✗ {m}"), bad()),
                     Verdict::Web { https } => {
@@ -132,7 +137,14 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                     .iter()
                     .any(|i| i.text.starts_with(&silent))
                 {
-                    (format!("✗ nothing answers on {}", e.target), bad())
+                    (
+                        if e.kind == Kind::Site {
+                            "✗ not being served: press !".to_string()
+                        } else {
+                            format!("✗ nothing answers on {}", e.target)
+                        },
+                        bad(),
+                    )
                 } else {
                     (state, c)
                 };
@@ -150,46 +162,72 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                     }
                     _ => (state, c),
                 };
-                let who = e.target.clone();
+                let left = super::sites::left(e);
+                let state = if left.is_empty() || !e.active() {
+                    state
+                } else {
+                    format!("{left} · {state}")
+                };
                 Row::new(vec![
                     Cell::from(e.name.clone()).style(bold(text())),
                     Cell::from(public).style(Style::default().fg(accent())),
                     Cell::from(e.kind.as_str()).style(Style::default().fg(accent2())),
-                    Cell::from(who),
+                    Cell::from(match (e.kind, e.site.password.is_empty()) {
+                        (Kind::Site, true) => "files here".to_string(),
+                        (Kind::Site, false) => "files · password".into(),
+                        _ => e.target.clone(),
+                    }),
+                    Cell::from(e.group.clone()).style(dim()),
                     Cell::from(state).style(Style::default().fg(c)),
                 ])
             })
             .collect();
-        f.render_stateful_widget(
+        groups::table(
+ f,
             Table::new(
                 body,
                 [
                     Constraint::Length(10),
                     Constraint::Length(26),
                     Constraint::Length(7),
-                    Constraint::Length(20),
+                    Constraint::Length(17),
+                    Constraint::Length(11),
                     Constraint::Min(30),
                 ],
             )
             .header(head)
             .row_highlight_style(selected())
             .block(panel(
-                "Open ports   a add · e edit · d delete · space on/off · r apply now",
+                "n host a site · a open a port or app · e edit · w write page · d delete · space on/off · r apply",
                 true,
             )),
             rows[1],
             &mut app.sel_port,
+&vis,
         );
     }
     // what the selected entry turned into
     let mut lines = vec![];
     if let Some(i) = cur(app) {
         let e = &app.cfg.ports[i];
+        if e.kind == Kind::Site {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    " files: {}   (w writes the page; or copy files there)",
+                    e.target
+                ),
+                bold(text()),
+            )));
+        }
         match &plan.verdicts[i] {
             Verdict::Web { .. } if e.auto => {
                 let (_, line) = auto::status(&app.home, &app.cfg, e);
                 lines.push(Line::from(Span::styled(
-                    format!(" https://{} → {}", e.hostname, e.target),
+                    if e.kind == Kind::Site {
+                        format!(" https://{}", e.hostname)
+                    } else {
+                        format!(" https://{} → {}", e.hostname, e.target)
+                    },
                     bold(text()),
                 )));
                 lines.push(Line::from(Span::styled(format!(" {line}"), dim())));
@@ -200,10 +238,14 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             }
             Verdict::Web { https } => {
                 lines.push(Line::from(Span::styled(
-                    format!(
-                        " HTTP proxy site '{}' for {} → {}",
-                        e.name, e.hostname, e.target
-                    ),
+                    if e.kind == Kind::Site {
+                        format!(" served by Bastion as {}", e.hostname)
+                    } else {
+                        format!(
+                            " HTTP proxy site '{}' for {} → {}",
+                            e.name, e.hostname, e.target
+                        )
+                    },
                     Style::default().fg(text()),
                 )));
                 lines.push(Line::from(Span::styled(
@@ -235,6 +277,10 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 format!(" not applied: {m}"),
                 Style::default().fg(bad()),
             ))),
+            Verdict::Disabled if e.enabled => lines.push(Line::from(Span::styled(
+                " its time is over, so it is closed; the files are still there. e gives it more time.",
+                dim(),
+            ))),
             Verdict::Disabled => lines.push(Line::from(Span::styled(
                 " switched off: nothing is generated for it (space turns it on).",
                 dim(),
@@ -250,28 +296,39 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
-    let n = app.cfg.ports.len();
-    if k.code == KeyCode::Char('a') {
+    if let KeyCode::Char(c @ ('a' | 'n')) = k.code {
+        let site = c == 'n';
         if app.cfg.dns_accounts.is_empty() {
-            return open_connect(app, true);
+            return open_connect(app, Some(site));
         }
-        return open_form(app, None);
+        return if site {
+            super::sites::open(app, None)
+        } else {
+            open_form(app, None)
+        };
     }
     if k.code == KeyCode::Char('F') {
         return fix_ports(app);
     }
     if k.code == KeyCode::Char('D') {
-        return open_connect(app, false);
+        return open_connect(app, None);
     }
     if k.code == KeyCode::Char('r') {
         return apply(app, "applied");
     }
-    if nav(&mut app.sel_port, n, k) {
+    if groups::nav_shown(app, Class::Port, k) {
         return;
     }
     let Some(i) = cur(app) else { return };
     match k.code {
+        KeyCode::Char('e') | KeyCode::Enter if app.cfg.ports[i].kind == Kind::Site => {
+            super::sites::open(app, Some(i))
+        }
         KeyCode::Char('e') | KeyCode::Enter => open_form(app, Some(i)),
+        KeyCode::Char('w') if app.cfg.ports[i].kind == Kind::Site => {
+            super::sites::edit_page(app, i)
+        }
+        KeyCode::Char('w') => app.say("only sites hosted here (n) have a page to write", false),
         KeyCode::Char(' ') => {
             app.cfg.ports[i].enabled = !app.cfg.ports[i].enabled;
             apply(app, "saved");
@@ -279,8 +336,13 @@ pub fn key(app: &mut App, k: KeyEvent) {
         KeyCode::Char('d') => {
             app.modal = Modal::Confirm(
                 format!(
-                    "Close '{}'? (its proxy setup is removed)",
-                    app.cfg.ports[i].name
+                    "Close '{}'? ({})",
+                    app.cfg.ports[i].name,
+                    if app.cfg.ports[i].kind == Kind::Site {
+                        "its files stay on disk"
+                    } else {
+                        "its proxy setup is removed"
+                    }
                 ),
                 Action::DeletePort(i),
             );
@@ -293,11 +355,15 @@ fn open_form(app: &mut App, idx: Option<usize>) {
     let e = idx.map(|i| app.cfg.ports[i].clone());
     let e = e.as_ref();
     let address = e.map_or(String::new(), |e| match e.kind {
-        Kind::Web => e.hostname.clone(),
+        Kind::Web | Kind::Site => e.hostname.clone(),
         _ => format!("{} {}", e.public_port, e.hostname)
             .trim()
             .to_string(),
     });
+    let group = groups::field(
+        app,
+        &e.map_or_else(|| groups::default_group(app), |e| e.group.clone()),
+    );
     app.modal = Modal::Form(
         FormId::Port(idx),
         Form::new(
@@ -309,9 +375,9 @@ fn open_form(app: &mut App, idx: Option<usize>) {
             vec![
                 Field::choice(
                     "Type",
-                    &Kind::ALL.map(|k| k.as_str()),
+                    &[Kind::Web, Kind::Tcp, Kind::Udp, Kind::Both].map(|k| k.as_str()),
                     e.map_or("web", |e| e.kind.as_str()),
-                    "web = a website by name · tcp/udp = anything else (SSH, games, VPN...)",
+                    "web = an app already running here · tcp/udp = anything else (SSH, games...)",
                 ),
                 Field::text(
                     "Address",
@@ -333,6 +399,7 @@ fn open_form(app: &mut App, idx: Option<usize>) {
                     e.map(|e| e.name.clone()).unwrap_or_default(),
                     "optional label, made up for you if empty",
                 ),
+                group,
             ],
         ),
     );
@@ -352,16 +419,7 @@ pub fn submit(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
     let kind = Kind::parse(f.get(0));
     let address = f.get(1).trim().to_string();
     let (port, hostname) = if kind == Kind::Web {
-        let host = address
-            .trim_start_matches("https://")
-            .trim_start_matches("http://")
-            .trim_end_matches('/')
-            .to_lowercase();
-        need(
-            host.contains('.') && !host.contains([' ', '/', ':']),
-            "the address of a website is its name, e.g. blog.example.org",
-        )?;
-        (0, host)
+        (0, site_name(&address)?)
     } else {
         let (p, host) = address.split_once(' ').unwrap_or((&address, ""));
         let p = p
@@ -381,31 +439,70 @@ pub fn submit(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
     let mut name = f.get(4).trim().to_string();
     if name.is_empty() {
         let base = match kind {
-            Kind::Web => hostname.split('.').next().unwrap_or("web").to_string(),
+            Kind::Web | Kind::Site => hostname.split('.').next().unwrap_or("web").to_string(),
             _ => format!("{}-{port}", kind.as_str().replace('+', "-")),
         };
-        name = base.clone();
-        let mut n = 2;
-        while app
-            .cfg
-            .ports
-            .iter()
-            .enumerate()
-            .any(|(i, e)| Some(i) != idx && e.name == name)
-        {
-            name = format!("{base}-{n}");
-            n += 1;
-        }
+        name = free_name(app, &base, idx);
     }
+    let old = idx.map(|i| app.cfg.ports[i].clone());
     let e = Expose {
         name,
         kind,
         public_port: port,
         target,
         hostname,
-        enabled: idx.is_none_or(|i| app.cfg.ports[i].enabled),
+        enabled: old.as_ref().is_none_or(|e| e.enabled),
         auto: f.yes(3),
+        until: old.as_ref().map_or(0, |e| e.until),
+        site: Default::default(),
+        group: bastion_core::groups::tidy(&app.cfg, f.get(5)),
     };
+    store(app, idx, e);
+    Ok(())
+}
+
+/// A site's name from what was typed or pasted.
+pub fn site_name(typed: &str) -> Result<String> {
+    let host = typed
+        .trim()
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_end_matches('/')
+        .to_lowercase();
+    need(
+        host.contains('.')
+            && !host.starts_with('.')
+            && !host.contains("..")
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.'),
+        "the address of a website is its name, e.g. blog.example.org",
+    )?;
+    Ok(host)
+}
+
+/// `base`, or `base-2`, `base-3`... when it is taken.
+pub fn free_name(app: &App, base: &str, idx: Option<usize>) -> String {
+    let taken = |n: &str| {
+        app.cfg
+            .ports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| Some(i) != idx && e.name == n)
+    };
+    let mut name = base.to_string();
+    let mut n = 2;
+    while taken(&name) {
+        name = format!("{base}-{n}");
+        n += 1;
+    }
+    name
+}
+
+/// Put a new or edited row in place and make it real.
+pub fn store(app: &mut App, idx: Option<usize>, e: Expose) {
+    // show the row even when it was put outside the group being looked at
+    let g = e.group.clone();
     match idx {
         Some(i) => app.cfg.ports[i] = e,
         None => {
@@ -413,8 +510,10 @@ pub fn submit(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
             app.sel_port.select(Some(app.cfg.ports.len() - 1));
         }
     }
+    if groups::default_group(app) != g {
+        app.filter = Default::default();
+    }
     apply(app, "saved");
-    Ok(())
 }
 
 /// Allow ports 80/443: asks for the sudo password when sudo wants one.
@@ -453,9 +552,10 @@ pub fn submit_sudo(app: &mut App, f: &mut Form) -> Result<()> {
 const CONNECT: [&str; 3] = ["dynv6", "cloudflare", "duckdns"];
 
 /// The one-time step that makes names and certificates automatic.
-fn open_connect(app: &mut App, then_add: bool) {
+fn open_connect(app: &mut App, then: Option<bool>) {
+    let then_add = then.is_some();
     app.modal = Modal::Form(
-        FormId::ConnectDns(then_add),
+        FormId::ConnectDns(then),
         Form::new(
             if then_add {
                 "First, connect your DNS (once)"
@@ -482,7 +582,8 @@ fn open_connect(app: &mut App, then_add: bool) {
     );
 }
 
-pub fn submit_connect(app: &mut App, then_add: bool, f: &mut Form) -> Result<()> {
+pub fn submit_connect(app: &mut App, then: Option<bool>, f: &mut Form) -> Result<()> {
+    let then_add = then.is_some();
     let token = f.get(1).trim().to_string();
     if token.is_empty() {
         need(then_add, "paste the token")?;
@@ -498,9 +599,13 @@ pub fn submit_connect(app: &mut App, then_add: bool, f: &mut Form) -> Result<()>
         }
         app.cfg.dns_accounts.push(Account { name, kind });
     }
-    if then_add {
+    if let Some(site) = then {
         app.save();
-        open_form(app, None);
+        if site {
+            super::sites::open(app, None);
+        } else {
+            open_form(app, None);
+        }
     } else {
         apply(app, "DNS connected");
     }

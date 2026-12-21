@@ -1,5 +1,6 @@
 use super::*;
 use crate::form::Field;
+use bastion_core::groups::Class;
 use bastion_core::l4::{L4Balance, Proto, Route};
 use ratatui::widgets::{Cell, Row, Table};
 
@@ -44,10 +45,11 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let head = Row::new(
         ["Route", "Protocol", "Match", "Targets", "Balance"].map(|h| Cell::from(h).style(dim())),
     );
-    let body: Vec<Row> = c
-        .routes
+    let vis = groups::shown(app, Class::Route);
+    let body: Vec<Row> = vis
         .iter()
-        .map(|r| {
+        .map(|i| {
+            let r = &c.routes[*i];
             let m = if r.server_names.is_empty() {
                 "any".to_string()
             } else {
@@ -71,7 +73,8 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         "Routes ({})   n new · e edit · d delete · p settings · s start/stop · i install",
         c.routes.len()
     );
-    if body.is_empty() {
+    if groups::nothing(app, f, rows[1], Class::Route, &title) {
+    } else if body.is_empty() {
         f.render_widget(Paragraph::new(vec![
             Line::raw(""),
             Line::from(Span::styled("  One public port, many services. Press n to add a route, e.g.:", bold(text()))),
@@ -80,7 +83,8 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             Line::from(Span::styled("  To make this the public front door (L4 on 443, the HTTP proxy behind it): press p and turn on 'In front'.", dim())),
         ]).block(panel(title, true)), rows[1]);
     } else {
-        f.render_stateful_widget(
+        groups::table(
+            f,
             Table::new(
                 body,
                 [
@@ -96,6 +100,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             .block(panel(title, true)),
             rows[1],
             &mut app.sel_route,
+            &vis,
         );
     }
     log_panel(app, Service::RpxyL4, rows[2], f);
@@ -103,7 +108,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
 
 pub fn key(app: &mut App, k: KeyEvent) {
     let n = app.cfg.l4.routes.len();
-    if nav(&mut app.sel_route, n, k) {
+    if groups::nav_shown(app, Class::Route, k) {
         return;
     }
     let sel = app.sel_route.selected();
@@ -238,6 +243,10 @@ pub fn submit_route(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<(
             .unwrap_or_default(),
         server_names: csv(f.get(4)),
         alpn: csv(f.get(5)),
+        group: match idx {
+            Some(i) => app.cfg.l4.routes[i].group.clone(),
+            None => groups::default_group(app),
+        },
     };
     match idx {
         Some(i) => app.cfg.l4.routes[i] = route,

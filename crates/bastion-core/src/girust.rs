@@ -314,6 +314,7 @@ pub fn sync_proxy(cfg: &mut Config) -> bool {
                 load_balance: LoadBalance::None,
                 tls,
                 https_redirection: true,
+                group: String::new(),
             });
         }
     }

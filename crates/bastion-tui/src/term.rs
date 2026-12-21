@@ -30,12 +30,8 @@ struct Session {
 pub struct Terminals {
     sessions: Vec<Option<Session>>,
     pub active: usize,
-}
-
-fn tab_names(cfg: &Config) -> Vec<String> {
-    std::iter::once("shell".to_string())
-        .chain(cfg.addons.iter().map(|a| a.name.clone()))
-        .collect()
+    /// one-off commands (name, command) after the fixed tabs; gone once closed
+    jobs: Vec<(String, String)>,
 }
 
 fn spawn(cmd: Option<&str>, rows: u16, cols: u16) -> anyhow::Result<Session> {
@@ -86,6 +82,26 @@ fn spawn(cmd: Option<&str>, rows: u16, cols: u16) -> anyhow::Result<Session> {
 }
 
 impl Terminals {
+    fn tab_names(&self, cfg: &Config) -> Vec<String> {
+        std::iter::once("shell".to_string())
+            .chain(cfg.addons.iter().map(|a| a.name.clone()))
+            .chain(self.jobs.iter().map(|j| j.0.clone()))
+            .collect()
+    }
+
+    /// Run a command in a tab of its own, or go back to it if it is still open.
+    pub fn run(&mut self, cfg: &Config, name: String, cmd: String) {
+        let fixed = 1 + cfg.addons.len();
+        let at = match self.jobs.iter().position(|j| j.0 == name) {
+            Some(p) => p,
+            None => {
+                self.jobs.push((name, cmd));
+                self.jobs.len() - 1
+            }
+        };
+        self.active = fixed + at;
+    }
+
     pub fn paste(&mut self, s: &str) {
         if let Some(Some(sess)) = self.sessions.get_mut(self.active) {
             let _ = sess.writer.write_all(s.as_bytes());
@@ -93,7 +109,7 @@ impl Terminals {
     }
 
     pub fn key(&mut self, k: KeyEvent, cfg: &Config) {
-        let n = tab_names(cfg).len();
+        let n = self.tab_names(cfg).len();
         if k.modifiers.contains(KeyModifiers::ALT) {
             match k.code {
                 KeyCode::Right => {
@@ -112,7 +128,14 @@ impl Terminals {
         };
         if s.exited {
             if k.code == KeyCode::Enter {
-                self.sessions[self.active] = None;
+                let fixed = 1 + cfg.addons.len();
+                if self.active >= fixed {
+                    self.jobs.remove(self.active - fixed);
+                    self.sessions.remove(self.active);
+                    self.active = 0;
+                } else {
+                    self.sessions[self.active] = None;
+                }
             }
             return;
         }
@@ -128,7 +151,7 @@ impl Terminals {
     }
 
     pub fn draw(&mut self, f: &mut Frame, r: Rect, cfg: &Config) {
-        let names = tab_names(cfg);
+        let names = self.tab_names(cfg);
         self.sessions.resize_with(names.len(), || None);
         self.active = self.active.min(names.len() - 1);
         let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(3)]).split(r);
@@ -158,8 +181,10 @@ impl Terminals {
         if slot.is_none() {
             let cmd = if self.active == 0 {
                 None
+            } else if let Some(a) = cfg.addons.get(self.active - 1) {
+                Some(a.command.clone())
             } else {
-                Some(cfg.addons[self.active - 1].command.clone())
+                Some(self.jobs[self.active - 1 - cfg.addons.len()].1.clone())
             };
             match spawn(cmd.as_deref(), h, w) {
                 Ok(s) => *slot = Some(s),
@@ -195,7 +220,14 @@ impl Terminals {
         if s.exited {
             let msg = Line::from(vec![
                 pill("process exited", warn()),
-                Span::styled("  press Enter to start it again", dim()),
+                Span::styled(
+                    if self.active > cfg.addons.len() {
+                        "  press Enter to close, then F1 to go back"
+                    } else {
+                        "  press Enter to start it again"
+                    },
+                    dim(),
+                ),
             ]);
             f.render_widget(
                 Paragraph::new(msg),
