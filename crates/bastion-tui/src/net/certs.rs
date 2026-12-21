@@ -259,6 +259,7 @@ pub fn submit(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
         },
         propagation_secs: secs,
         enabled: f.yes(9),
+        auto: false,
     };
     c.validate()?;
     let acct = app.cfg.dns_accounts.iter().find(|a| a.name == c.account);

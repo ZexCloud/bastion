@@ -74,6 +74,9 @@ pub struct Expose {
     pub hostname: String,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// web only: also set up the DNS name and the certificate
+    #[serde(default)]
+    pub auto: bool,
 }
 
 /// What a single entry turned into.
@@ -349,10 +352,67 @@ pub fn port_problem(port: u16, udp: bool) -> Option<String> {
             if udp { "udp" } else { "tcp" }
         )),
         Err(e) if e.kind() == PermissionDenied => Some(format!(
-            "port {port} is below 1024: run Bastion as root, or give rpxy-l4 the right (sudo setcap cap_net_bind_service=+ep <path of rpxy-l4>)"
+            "port {port} is below 1024: press F on the Ports tab to allow it (uses sudo once)"
         )),
         Err(e) => Some(format!("port {port}: {e}")),
     }
+}
+
+/// Are we refused this port for lack of privileges (ports below 1024)?
+pub fn port_denied(port: u16) -> bool {
+    matches!(std::net::TcpListener::bind(("0.0.0.0", port)),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// A proxy that should be running but is not, on a port only root may hand out.
+pub fn blocked_port(h: &Home, cfg: &Config) -> Option<u16> {
+    let p = plan(h, cfg);
+    let down = |s: Service| s.status(h) == Status::Stopped;
+    let l4 = effective_l4(h, cfg);
+    let mut wanted = vec![];
+    if !effective_proxy(h, cfg).apps.is_empty() && down(Service::Rpxy) {
+        wanted.push(cfg.proxy.listen_port);
+    }
+    if (cfg.l4.front || !l4.routes.is_empty()) && down(Service::RpxyL4) {
+        wanted.push(if cfg.l4.front {
+            cfg.proxy.listen_port_tls
+        } else {
+            cfg.l4.listen_port
+        });
+    }
+    wanted.extend(
+        p.instances
+            .iter()
+            .filter(|i| instance_status(h, i.port) == Status::Stopped)
+            .map(|i| i.port),
+    );
+    wanted.into_iter().find(|p| port_denied(*p))
+}
+
+/// Let the installed proxy programs use ports below 1024 (`setcap`, as root). The right is lost
+/// when a program is replaced, and `blocked_port` then offers this again.
+pub fn grant_low_ports(h: &Home, how: crate::selfupdate::Priv) -> Result<String> {
+    let mut args: Vec<std::ffi::OsString> = [
+        "sh",
+        "-c",
+        r#"for f in "$@"; do setcap cap_net_bind_service=+ep "$f" || exit 1; done"#,
+        "bastion-setcap",
+    ]
+    .map(Into::into)
+    .into();
+    let fixed = args.len();
+    for s in [Service::Rpxy, Service::RpxyL4] {
+        if let Some(b) = s.binary(h) {
+            args.push(std::fs::canonicalize(b)?.into());
+        }
+    }
+    if args.len() == fixed {
+        bail!("no proxy is installed yet (HTTP or L4 tab, i)");
+    }
+    crate::selfupdate::sudo_run(&args, how).context(
+        "could not allow the low ports (is setcap installed? package libcap2-bin or libcap)",
+    )?;
+    Ok("the proxies may now use ports 80 and 443".into())
 }
 
 fn start_instance(h: &Home, i: &Instance) -> Result<u32> {
@@ -365,6 +425,8 @@ fn start_instance(h: &Home, i: &Instance) -> Result<u32> {
     for udp in [false, true] {
         if (udp && i.udp.is_some() || !udp && i.tcp.is_some())
             && let Some(m) = port_problem(i.port, udp)
+            // the proxy may have been given the right even though Bastion has not: let it try
+            && !port_denied(i.port)
         {
             bail!("{m}");
         }
@@ -489,9 +551,24 @@ pub fn sync(h: &Home, cfg: &Config) -> (bool, Vec<String>) {
                 out.push(format!("{} stopped: {why}", svc.id()));
             }
         } else if running {
+            let tls = || {
+                std::fs::read_to_string(svc.config_path(h))
+                    .is_ok_and(|s| s.contains("listen_port_tls"))
+            };
+            let had = tls();
             if let Err(e) = svc.write_config(h, cfg) {
                 ok = false;
                 out.push(format!("{}: {e:#}", svc.id()));
+            } else if svc == Service::Rpxy && had != tls() {
+                // opening or closing the HTTPS port needs a restart, a reload is not enough
+                let _ = svc.stop(h);
+                match svc.start(h, cfg) {
+                    Ok(_) => out.push("HTTP proxy restarted for HTTPS".into()),
+                    Err(e) => {
+                        ok = false;
+                        out.push(format!("{}: {e:#}", svc.id()));
+                    }
+                }
             }
         } else if needed {
             match svc.start(h, cfg) {

@@ -149,6 +149,16 @@ fn svc(s: &str) -> Result<Service> {
         })
 }
 
+/// Names and certificates for the automatic Ports entries.
+fn provision(home: &Home, cfg: &mut Config) -> Result<()> {
+    let changes = bastion_core::auto::provision(home, cfg);
+    if !changes.is_empty() {
+        changes.apply(cfg);
+        cfg.save(home)?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let home = Home::discover(cli.home.as_deref());
@@ -216,6 +226,7 @@ fn main() -> Result<()> {
                     }
                 );
             }
+            provision(&home, &mut cfg)?;
             let (_, lines) = bastion_core::ports::sync(&home, &cfg);
             for l in lines {
                 println!("ports: {l}");
@@ -353,7 +364,11 @@ fn main() -> Result<()> {
         }
         Some(Cmd::Ports { action }) => {
             if matches!(action, Some(PortsCmd::Sync)) {
+                provision(&home, &mut cfg)?;
                 let (ok, lines) = bastion_core::ports::sync(&home, &cfg);
+                if bastion_core::daemon::has_work(&cfg) {
+                    bastion_core::daemon::start(&home)?;
+                }
                 for l in &lines {
                     println!("{l}");
                 }

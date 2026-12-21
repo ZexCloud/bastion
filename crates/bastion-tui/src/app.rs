@@ -133,6 +133,9 @@ pub enum FormId {
     Sudo(Box<bastion_core::selfupdate::Update>),
     RemoteRec(Option<usize>),
     RemoteZone,
+    /// `true` = open the new-entry form afterwards
+    ConnectDns(bool),
+    SudoPorts,
 }
 
 #[derive(Clone)]
@@ -223,6 +226,12 @@ pub enum Job {
     Failed(String),
     /// the answer to "is there a newer Bastion?"
     Update(Option<Box<bastion_core::selfupdate::Update>>),
+    /// Ports were applied; `changes` still have to go into the config
+    Provisioned {
+        changes: bastion_core::auto::Changes,
+        ok: bool,
+        text: String,
+    },
     /// zones of a DNS account (`msg` = what to tell the user)
     Zones {
         acct: String,
@@ -398,6 +407,22 @@ impl App {
                     }
                 },
                 Job::Zones { .. } | Job::Recs { .. } => {}
+                Job::Provisioned { changes, ok, text } => {
+                    if !changes.is_empty() {
+                        changes.apply(&mut self.cfg);
+                        self.save();
+                    }
+                    let mut text = text;
+                    let mut ok = ok;
+                    // certificates and address updates happen in the background process
+                    if bastion_core::daemon::has_work(&self.cfg)
+                        && let Err(e) = bastion_core::daemon::start(&self.home)
+                    {
+                        ok = false;
+                        text = format!("{text} · background process: {e:#}");
+                    }
+                    self.say(text, ok);
+                }
                 Job::Update(None) => self.say("no release published for this CPU yet", false),
                 Job::Update(Some(u)) if !u.newer => self.say(
                     format!(

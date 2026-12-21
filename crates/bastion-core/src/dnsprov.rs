@@ -377,7 +377,7 @@ fn cf_call(token: &str, method: &str, path: &str, body: Option<&str>) -> Result<
 }
 
 /// Longest suffix of `fqdn` that is a zone on this account.
-fn cf_zone(token: &str, fqdn: &str) -> Result<String> {
+pub(crate) fn cf_zone(token: &str, fqdn: &str) -> Result<String> {
     let parts: Vec<&str> = fqdn.split('.').collect();
     for i in 0..parts.len().saturating_sub(1) {
         let cand = parts[i..].join(".");

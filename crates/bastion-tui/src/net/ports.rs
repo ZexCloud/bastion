@@ -1,6 +1,11 @@
 use super::*;
 use crate::form::Field;
-use bastion_core::ports::{self, Expose, Kind, Verdict};
+use bastion_core::{
+    auto,
+    dnsprov::{Account, Provider},
+    ports::{self, Expose, Kind, Verdict},
+    selfupdate::{self, Access, Priv},
+};
 use ratatui::widgets::{Cell, Row, Table};
 
 fn cur(app: &App) -> Option<usize> {
@@ -16,49 +21,67 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     .split(r);
     let plan = ports::plan(&app.home, &app.cfg);
     let open = plan.instances.len();
+    let dns = if app.cfg.dns_accounts.is_empty() {
+        Line::from(Span::styled(
+            " No DNS connected: press D once, and websites get their name and HTTPS by themselves.",
+            Style::default().fg(warn()),
+        ))
+    } else {
+        Line::from(Span::styled(
+            format!(
+                " DNS connected: {}   (D connects another)",
+                app.cfg
+                    .dns_accounts
+                    .iter()
+                    .map(|a| a.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            dim(),
+        ))
+    };
+    let dns = match ports::blocked_port(&app.home, &app.cfg) {
+        Some(p) => Line::from(Span::styled(
+            format!(" Not allowed to use port {p}: press F to fix (asks for sudo once)."),
+            Style::default().fg(bad()),
+        )),
+        None => dns,
+    };
     f.render_widget(
         Paragraph::new(vec![
-            Line::from(vec![
-                Span::raw(" "),
-                Span::styled(
-                    format!(
-                        "{} entries · {} sites on the HTTP proxy · {} own port{} · {} shared by name",
-                        app.cfg.ports.len(),
-                        plan.apps.len(),
-                        open,
-                        if open == 1 { "" } else { "s" },
-                        plan.routes.len()
-                    ),
-                    bold(text()),
-                ),
-            ]),
             Line::from(Span::styled(
-                " Say what should be reachable; Bastion sets up and runs the proxies for it. Your own routes on the HTTP/L4 tabs are left alone.",
-                dim(),
+                format!(
+                    " {} entries · {} websites · {} own port{}",
+                    app.cfg.ports.len(),
+                    plan.apps.len(),
+                    open,
+                    if open == 1 { "" } else { "s" },
+                ),
+                bold(text()),
             )),
+            dns,
         ])
         .block(panel("Ports · automatic", true)),
         rows[0],
     );
-    let p = &app.cfg.proxy;
     let l4_up = matches!(Service::RpxyL4.status(&app.home), Status::Running(_));
     let rpxy_up = matches!(Service::Rpxy.status(&app.home), Status::Running(_));
     if app.cfg.ports.is_empty() {
         f.render_widget(
             Paragraph::new(vec![
                 Line::raw(""),
-                Line::from(Span::styled("  Nothing exposed yet. Press a to open a port, e.g.:", bold(text()))),
-                Line::from(Span::styled("   web  blog.example.org → 127.0.0.1:2368        (HTTPS automatically when a managed certificate covers the name)", dim())),
-                Line::from(Span::styled("   tcp  :2222 → 10.0.0.2:22                         (SSH, its own port)", dim())),
-                Line::from(Span::styled("   udp  :51820 → 127.0.0.1:51820                    (WireGuard)", dim())),
-                Line::from(Span::styled("   tcp  :443 mail.example.org → 10.0.0.5:993        (shares 443 by server name; needs L4 'In front')", dim())),
+                Line::from(Span::styled("  Nothing opened yet. Press a.", bold(text()))),
+                Line::raw(""),
+                Line::from(Span::styled("  A website:   web   blog.example.org   goes to 2368     (name and HTTPS are set up for you)", dim())),
+                Line::from(Span::styled("  SSH:         tcp   2222               goes to 10.0.0.2:22", dim())),
+                Line::from(Span::styled("  WireGuard:   udp   51820              goes to 51820", dim())),
             ])
             .block(panel("Open ports   a add", true)),
             rows[1],
         );
     } else {
         let head = Row::new(
-            ["Name", "Public", "Type", "Goes to", "State"].map(|h| Cell::from(h).style(dim())),
+            ["Name", "Address", "Type", "Goes to", "State"].map(|h| Cell::from(h).style(dim())),
         );
         let body: Vec<Row> = app
             .cfg
@@ -66,16 +89,9 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             .iter()
             .zip(&plan.verdicts)
             .map(|(e, v)| {
-                let public = match v {
-                    Verdict::Web { https } => {
-                        if *https {
-                            format!("{}/{}", p.listen_port, p.listen_port_tls)
-                        } else {
-                            p.listen_port.to_string()
-                        }
-                    }
-                    Verdict::Shared => format!("{} (by name)", p.listen_port_tls),
-                    _ if e.kind == Kind::Web => "-".into(),
+                let public = match (e.kind, v) {
+                    (Kind::Web, _) => e.hostname.clone(),
+                    (_, Verdict::Shared) => format!("{} {}", e.public_port, e.hostname),
                     _ => e.public_port.to_string(),
                 };
                 let (state, c) = match v {
@@ -104,11 +120,21 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                         }
                     }
                 };
-                let who = if e.kind == Kind::Web || !e.hostname.is_empty() {
-                    format!("{} → {}", e.hostname, e.target)
-                } else {
-                    e.target.clone()
+                let (state, c) = match v {
+                    Verdict::Web { .. } if e.auto => {
+                        let (fine, line) = auto::status(&app.home, &app.cfg, e);
+                        let c = if fine {
+                            good()
+                        } else if line.contains('✗') || line.contains("no DNS") {
+                            bad()
+                        } else {
+                            warn()
+                        };
+                        (line, c)
+                    }
+                    _ => (state, c),
                 };
+                let who = e.target.clone();
                 Row::new(vec![
                     Cell::from(e.name.clone()).style(bold(text())),
                     Cell::from(public).style(Style::default().fg(accent())),
@@ -122,11 +148,11 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             Table::new(
                 body,
                 [
-                    Constraint::Length(14),
-                    Constraint::Length(12),
-                    Constraint::Length(9),
+                    Constraint::Length(10),
+                    Constraint::Length(26),
+                    Constraint::Length(7),
+                    Constraint::Length(20),
                     Constraint::Min(30),
-                    Constraint::Length(34),
                 ],
             )
             .header(head)
@@ -144,6 +170,18 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     if let Some(i) = cur(app) {
         let e = &app.cfg.ports[i];
         match &plan.verdicts[i] {
+            Verdict::Web { .. } if e.auto => {
+                let (_, line) = auto::status(&app.home, &app.cfg, e);
+                lines.push(Line::from(Span::styled(
+                    format!(" https://{} → {}", e.hostname, e.target),
+                    bold(text()),
+                )));
+                lines.push(Line::from(Span::styled(format!(" {line}"), dim())));
+                lines.push(Line::from(Span::styled(
+                    " Details: DDNS, Certs and Zones tabs. Your router must forward ports 80 and 443 here.",
+                    dim(),
+                )));
+            }
             Verdict::Web { https } => {
                 lines.push(Line::from(Span::styled(
                     format!(
@@ -188,7 +226,9 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         }
     }
     f.render_widget(
-        Paragraph::new(lines).block(panel("Selected", false)),
+        Paragraph::new(lines)
+            .wrap(ratatui::widgets::Wrap { trim: false })
+            .block(panel("Selected", false)),
         rows[2],
     );
 }
@@ -196,7 +236,16 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
 pub fn key(app: &mut App, k: KeyEvent) {
     let n = app.cfg.ports.len();
     if k.code == KeyCode::Char('a') {
+        if app.cfg.dns_accounts.is_empty() {
+            return open_connect(app, true);
+        }
         return open_form(app, None);
+    }
+    if k.code == KeyCode::Char('F') {
+        return fix_ports(app);
+    }
+    if k.code == KeyCode::Char('D') {
+        return open_connect(app, false);
     }
     if k.code == KeyCode::Char('r') {
         return apply(app, "applied");
@@ -227,6 +276,12 @@ pub fn key(app: &mut App, k: KeyEvent) {
 fn open_form(app: &mut App, idx: Option<usize>) {
     let e = idx.map(|i| app.cfg.ports[i].clone());
     let e = e.as_ref();
+    let address = e.map_or(String::new(), |e| match e.kind {
+        Kind::Web => e.hostname.clone(),
+        _ => format!("{} {}", e.public_port, e.hostname)
+            .trim()
+            .to_string(),
+    });
     app.modal = Modal::Form(
         FormId::Port(idx),
         Form::new(
@@ -236,77 +291,104 @@ fn open_form(app: &mut App, idx: Option<usize>) {
                 "Open a port"
             },
             vec![
-                Field::text(
-                    "Name",
-                    e.map(|e| e.name.clone()).unwrap_or_default(),
-                    "short label, e.g. ssh or blog",
-                ),
                 Field::choice(
                     "Type",
                     &Kind::ALL.map(|k| k.as_str()),
                     e.map_or("web", |e| e.kind.as_str()),
-                    "web = a site by name on 80/443 · tcp/udp = a port of its own",
+                    "web = a website by name · tcp/udp = anything else (SSH, games, VPN...)",
                 ),
                 Field::text(
-                    "Public port",
-                    e.filter(|e| e.public_port != 0)
-                        .map(|e| e.public_port.to_string())
-                        .unwrap_or_default(),
-                    "tcp/udp: the port the world connects to (not used for web)",
-                ),
-                Field::text(
-                    "Hostname",
-                    e.map(|e| e.hostname.clone()).unwrap_or_default(),
-                    "web: the site name · tcp on the HTTPS port: the server name to match · otherwise empty",
+                    "Address",
+                    address,
+                    "web: blog.example.org · tcp/udp: the public port, e.g. 2222",
                 ),
                 Field::text(
                     "Goes to",
                     e.map(|e| e.target.clone()).unwrap_or_default(),
-                    "host:port of the real service, e.g. 127.0.0.1:2368 or 10.0.0.2:22",
+                    "the real service: 2368 (on this machine) or 10.0.0.2:22",
                 ),
                 Field::toggle(
-                    "Enabled",
-                    e.is_none_or(|e| e.enabled),
-                    "off = kept but not generated",
+                    "Automatic",
+                    e.is_none_or(|e| e.auto),
+                    "web: also point the name here and get an HTTPS certificate",
+                ),
+                Field::text(
+                    "Name",
+                    e.map(|e| e.name.clone()).unwrap_or_default(),
+                    "optional label, made up for you if empty",
                 ),
             ],
         ),
     );
 }
 
-pub fn submit(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
-    need(!f.get(0).trim().is_empty(), "name is required")?;
-    let kind = Kind::parse(f.get(1));
-    let port = if f.get(2).trim().is_empty() {
-        0
+/// "2368" means this machine.
+fn full_target(t: &str) -> String {
+    let t = t.trim();
+    if t.parse::<u16>().is_ok() {
+        format!("127.0.0.1:{t}")
     } else {
-        f.get(2)
-            .trim()
+        t.to_string()
+    }
+}
+
+pub fn submit(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
+    let kind = Kind::parse(f.get(0));
+    let address = f.get(1).trim().to_string();
+    let (port, hostname) = if kind == Kind::Web {
+        let host = address
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .to_lowercase();
+        need(
+            host.contains('.') && !host.contains([' ', '/', ':']),
+            "the address of a website is its name, e.g. blog.example.org",
+        )?;
+        (0, host)
+    } else {
+        let (p, host) = address.split_once(' ').unwrap_or((&address, ""));
+        let p = p
             .parse::<u16>()
-            .map_err(|_| anyhow::anyhow!("the public port must be a number up to 65535"))?
+            .ok()
+            .filter(|p| *p != 0)
+            .ok_or_else(|| anyhow::anyhow!("the address is the public port, e.g. 2222"))?;
+        (p, host.trim().to_lowercase())
     };
+    let target = full_target(f.get(2));
     need(
-        kind == Kind::Web || port != 0,
-        "tcp/udp entries need a public port",
-    )?;
-    need(
-        kind != Kind::Web || !f.get(3).trim().is_empty(),
-        "a web entry needs a hostname",
-    )?;
-    need(
-        f.get(4)
-            .trim()
+        target
             .rsplit_once(':')
             .is_some_and(|(h, p)| !h.is_empty() && p.parse::<u16>().is_ok()),
-        "'Goes to' must look like host:port",
+        "'Goes to' is a port on this machine (2368) or host:port",
     )?;
+    let mut name = f.get(4).trim().to_string();
+    if name.is_empty() {
+        let base = match kind {
+            Kind::Web => hostname.split('.').next().unwrap_or("web").to_string(),
+            _ => format!("{}-{port}", kind.as_str().replace('+', "-")),
+        };
+        name = base.clone();
+        let mut n = 2;
+        while app
+            .cfg
+            .ports
+            .iter()
+            .enumerate()
+            .any(|(i, e)| Some(i) != idx && e.name == name)
+        {
+            name = format!("{base}-{n}");
+            n += 1;
+        }
+    }
     let e = Expose {
-        name: f.get(0).trim().into(),
+        name,
         kind,
-        public_port: if kind == Kind::Web { 0 } else { port },
-        target: f.get(4).trim().into(),
-        hostname: f.get(3).trim().into(),
-        enabled: f.yes(5),
+        public_port: port,
+        target,
+        hostname,
+        enabled: idx.is_none_or(|i| app.cfg.ports[i].enabled),
+        auto: f.yes(3),
     };
     match idx {
         Some(i) => app.cfg.ports[i] = e,
@@ -319,22 +401,125 @@ pub fn submit(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<()> {
     Ok(())
 }
 
-/// Save, then let Bastion start/reload/stop whatever the entries need.
+/// Allow ports 80/443: asks for the sudo password when sudo wants one.
+fn fix_ports(app: &mut App) {
+    match selfupdate::sudo_state() {
+        Access::Passwordless | Access::Direct => {
+            apply_with(app, "ports allowed", Some(Priv::NoPrompt))
+        }
+        Access::NeedsPassword => {
+            app.modal = Modal::Form(
+                FormId::SudoPorts,
+                Form::new(
+                    "sudo password",
+                    vec![Field::secret(
+                        "Password",
+                        "to let the proxies use ports 80/443 (setcap). Used once, never saved",
+                    )],
+                ),
+            );
+        }
+        Access::NoSudo => app.say("sudo is not installed: run Bastion as root instead", false),
+    }
+}
+
+pub fn submit_sudo(app: &mut App, f: &mut Form) -> Result<()> {
+    use zeroize::Zeroize;
+    let pw = zeroize::Zeroizing::new(f.get(0).to_string());
+    f.fields[0].value.zeroize();
+    need(!pw.is_empty(), "type your password")?;
+    need(app.busy.is_none(), "busy, try again in a moment")?;
+    selfupdate::check_password(&pw)?;
+    apply_with(app, "ports allowed", Some(Priv::Password(pw)));
+    Ok(())
+}
+
+const CONNECT: [&str; 3] = ["dynv6", "cloudflare", "duckdns"];
+
+/// The one-time step that makes names and certificates automatic.
+fn open_connect(app: &mut App, then_add: bool) {
+    app.modal = Modal::Form(
+        FormId::ConnectDns(then_add),
+        Form::new(
+            if then_add {
+                "First, connect your DNS (once)"
+            } else {
+                "Connect your DNS"
+            },
+            vec![
+                Field::choice(
+                    "Provider",
+                    &CONNECT,
+                    "dynv6",
+                    "where your domain's DNS lives",
+                ),
+                Field::secret(
+                    "Token",
+                    if then_add {
+                        "dynv6: dynv6.com/keys, HTTP token · empty + Enter = skip"
+                    } else {
+                        "dynv6: dynv6.com/keys, HTTP token"
+                    },
+                ),
+            ],
+        ),
+    );
+}
+
+pub fn submit_connect(app: &mut App, then_add: bool, f: &mut Form) -> Result<()> {
+    let token = f.get(1).trim().to_string();
+    if token.is_empty() {
+        need(then_add, "paste the token")?;
+    } else {
+        let provider = f.get(0).to_string();
+        let kind = Provider::from_kind(&provider, &token)
+            .ok_or_else(|| anyhow::anyhow!("unknown provider"))?;
+        let mut name = provider.clone();
+        let mut n = 2;
+        while app.cfg.dns_accounts.iter().any(|a| a.name == name) {
+            name = format!("{provider}-{n}");
+            n += 1;
+        }
+        app.cfg.dns_accounts.push(Account { name, kind });
+    }
+    if then_add {
+        app.save();
+        open_form(app, None);
+    } else {
+        apply(app, "DNS connected");
+    }
+    Ok(())
+}
+
+/// Save, then let Bastion set up names and certificates and start/reload/stop the proxies.
 pub fn apply(app: &mut App, word: &str) {
+    apply_with(app, word, None);
+}
+
+/// `grant`: first let the proxies use the low ports, with this way of becoming root.
+fn apply_with(app: &mut App, word: &str, grant: Option<Priv>) {
     app.save();
+    if app.busy.is_some() {
+        app.say("saved · still busy, press r in a moment to apply", false);
+        return;
+    }
     let (h, cfg) = (app.home.clone(), app.cfg.clone());
     let word = word.to_string();
-    app.spawn("applying ports", move || {
+    app.spawn_job("setting things up", move || {
+        if let Some(how) = grant
+            && let Err(e) = ports::grant_low_ports(&h, how)
+        {
+            return Job::Failed(format!("{e:#}"));
+        }
+        let changes = auto::provision(&h, &cfg);
+        let mut cfg = cfg;
+        changes.apply(&mut cfg);
         let (ok, lines) = ports::sync(&h, &cfg);
         let text = if lines.is_empty() {
-            format!("{word} · nothing to change")
+            word
         } else {
             format!("{word} · {}", lines.join(" · "))
         };
-        if ok {
-            Ok(text)
-        } else {
-            Err(anyhow::anyhow!(text))
-        }
+        Job::Provisioned { changes, ok, text }
     });
 }

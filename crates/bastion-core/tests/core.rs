@@ -470,6 +470,7 @@ fn certificate_entries_validate_cover_and_schedule() {
         account: "home".into(),
         propagation_secs: 30,
         enabled: true,
+        auto: false,
     };
     let e = mk(&["example.org", "*.example.org"]);
     assert!(e.validate().is_ok());
@@ -539,6 +540,7 @@ fn renewal_window_is_a_third_of_short_lifetimes() {
         account: "x".into(),
         propagation_secs: 1,
         enabled: true,
+        auto: false,
     };
     std::fs::create_dir_all(e.dir(&h)).unwrap();
     std::fs::write(e.cert_path(&h), "x").unwrap();
@@ -717,6 +719,7 @@ fn ex(
         target: target.into(),
         hostname: host.into(),
         enabled: true,
+        auto: false,
     }
 }
 
@@ -834,4 +837,58 @@ fn dns_records_validate_and_build_the_right_json() {
     let r = parse_rec(&v).unwrap();
     assert_eq!((r.id, r.port, r.weight), (7, Some(5060), Some(2)));
     assert!(r.validate().is_ok());
+}
+
+#[test]
+fn automatic_web_entry_creates_dns_and_certificate_and_removes_them_again() {
+    use bastion_core::auto;
+    use bastion_core::dnsprov::{Account, Provider};
+    use bastion_core::ports::Kind;
+    let mut h = home();
+    h.root = h.root.join("auto-test");
+    let mut cfg = bastion_core::Config::default();
+    cfg.dns_accounts.push(Account {
+        name: "duck".into(),
+        kind: Provider::from_kind("duckdns", "tok").unwrap(),
+    });
+    let mut e = ex(
+        "blog",
+        Kind::Web,
+        0,
+        "127.0.0.1:2368",
+        "blog.me.duckdns.org",
+    );
+    e.auto = true;
+    cfg.ports.push(e);
+    let ch = auto::provision(&h, &cfg);
+    ch.apply(&mut cfg);
+    assert_eq!(cfg.ddns.entries.len(), 1);
+    assert_eq!(cfg.ddns.entries[0].host, "me.duckdns.org");
+    assert_eq!(cfg.certs.len(), 1);
+    assert_eq!(cfg.certs[0].domains, vec!["blog.me.duckdns.org"]);
+    assert!(
+        cfg.certs[0].validate().is_ok(),
+        "no email needed for Let's Encrypt"
+    );
+    assert!(
+        auto::provision(&h, &cfg).is_empty(),
+        "nothing new the second time"
+    );
+    // a hand-made certificate is never removed
+    let mut mine = cfg.certs[0].clone();
+    mine.name = "mine".into();
+    mine.auto = false;
+    cfg.certs.push(mine);
+    cfg.ports.clear();
+    auto::provision(&h, &cfg).apply(&mut cfg);
+    assert!(cfg.ddns.entries.is_empty());
+    assert_eq!(cfg.certs.len(), 1);
+    assert_eq!(cfg.certs[0].name, "mine");
+    let _ = std::fs::remove_dir_all(&h.root);
+}
+
+#[test]
+fn a_name_no_account_controls_says_what_to_do() {
+    let e = bastion_core::auto::find_account(&[], "blog.example.org").unwrap_err();
+    assert!(e.to_string().contains("press D"));
 }

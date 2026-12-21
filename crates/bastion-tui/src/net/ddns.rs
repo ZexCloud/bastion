@@ -521,6 +521,7 @@ pub fn submit_entry(app: &mut App, idx: Option<usize>, f: &mut Form) -> Result<(
         ipv6: V6Mode::parse(f.get(4)),
         iface: f.get(5).to_string(),
         enabled: f.yes(6),
+        auto: false,
     };
     e.validate()?;
     if let Some(a) = app.cfg.dns_accounts.iter().find(|a| a.name == e.account) {

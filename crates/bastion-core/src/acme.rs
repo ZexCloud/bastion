@@ -62,6 +62,9 @@ pub struct CertEntry {
     pub propagation_secs: u64,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// created for a Ports entry; removed with it. Editing it by hand makes it yours.
+    #[serde(default)]
+    pub auto: bool,
 }
 
 impl CertEntry {
@@ -90,7 +93,8 @@ impl CertEntry {
                 bail!("'{d}' is not a valid domain (use example.org or *.example.org)");
             }
         }
-        if !self.email.contains('@') {
+        // Let's Encrypt needs no contact address; ZeroSSL creates its credentials from one
+        if (!self.email.is_empty() || self.ca == "zerossl") && !self.email.contains('@') {
             bail!("a contact email is required (the CA writes to it about expiry problems)");
         }
         if !CAS.contains(&self.ca.as_str()) {
@@ -408,10 +412,10 @@ fn account(h: &Home, e: &CertEntry, c: &mut Client, new_account: &str) -> Result
             }
         }
     }
-    let mut payload = serde_json::json!({
-        "termsOfServiceAgreed": true,
-        "contact": [format!("mailto:{}", e.email)],
-    });
+    let mut payload = serde_json::json!({ "termsOfServiceAgreed": true });
+    if !e.email.is_empty() {
+        payload["contact"] = serde_json::json!([format!("mailto:{}", e.email)]);
+    }
     // your own credentials win (an existing ZeroSSL account); ZeroSSL alone can mint some from an email
     let eab = match (e.ca.as_str(), e.eab_kid.as_str()) {
         (_, k) if !k.is_empty() => Some((k.to_string(), e.eab_hmac_key.clone())),

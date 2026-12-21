@@ -59,6 +59,9 @@ pub struct Entry {
     pub iface: String,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// created for a Ports entry; removed with it
+    #[serde(default)]
+    pub auto: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

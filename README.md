@@ -156,15 +156,22 @@ Limits: the HTTP proxy sees `127.0.0.1` as the client address for HTTPS (no PROX
 
 ## Ports: automatic mode (Networking tab 2)
 
-The HTTP and L4 tabs are the **manual** mode: you write sites and routes yourself. The Ports tab is the **automatic** mode: one row per thing you want reachable, like opening a port on a router. Bastion works out the rest, starts and reloads what is needed, and stops it again when you delete the row. Both modes work together; generated parts are merged in when the configs are written and are never copied into your manual lists.
+Say what should be reachable and Bastion does the rest. The other tabs stay as the manual view.
 
-| Type | What you give | What Bastion does |
-|---|---|---|
-| `web` | hostname, `host:port` | an HTTP-proxy site; HTTPS with a managed certificate if one covers the name and has been issued, plain HTTP until then |
-| `tcp` / `udp` / `tcp+udp` | public port, `host:port` | one rpxy-l4 process **per public port** (rpxy-l4 listens on one port each), e.g. SSH on 2222, WireGuard on 51820 |
-| `tcp` on the HTTPS port + hostname | `host:port` | an SNI route in the main L4 proxy (needs **In front** on the L4 tab) |
+**A website in two steps**
 
-Entries that cannot work (port already used, a port the proxies own, no hostname for a web entry, ...) are shown in red with the reason and are skipped; the rest still apply. Keys: `a` add, `e` edit, `d` delete, `space` on/off, `r` apply now. From the shell: `bastion ports` lists them, `bastion ports sync` applies them, and `bastion apply` does it at boot. Ports below 1024 need root (or `setcap cap_net_bind_service=+ep` on rpxy-l4).
+1. Press `a`. The first time, you are asked to connect your DNS: pick the provider and paste its token.
+2. Type the name and where it goes, e.g. `blog.example.org` and `2368`. Done.
+
+Bastion finds the account that controls the name, points the name at this machine and keeps it that way (for a dynv6 subdomain: a CNAME to your zone plus Dynamic DNS on the zone), requests a Let's Encrypt certificate, serves plain HTTP until it arrives and then switches to HTTPS, and renews it. The row shows where it stands, e.g. `DNS ✓ · certificate ✓ 78 days · HTTPS ✓`. Everything it creates appears on the DDNS and Certs tabs, and is removed again with the row (DNS records at the provider are left alone). Editing one of those by hand makes it yours: Bastion will not remove it. Turn **Automatic** off to get only the proxying.
+
+Your router still has to forward ports 80 and 443 to this machine; behind carrier-grade NAT only IPv6 visitors can reach it.
+
+**Anything else** (`tcp`, `udp`, `tcp+udp`): the address is the public port (`2222`, `51820`), and each port gets its own rpxy-l4 process. `tcp` on the HTTPS port plus a name (`443 mail.example.org`) shares 443 by server name and needs **In front** on the L4 tab.
+
+**Ports 80 and 443** belong to root. If Bastion is not running as root, the tab says so: press `F`, enter your sudo password once, and the proxy programs get the right to use them (`setcap cap_net_bind_service`). Reinstalling a proxy loses the right; press `F` again.
+
+Keys: `a` add, `e` edit, `d` delete, `space` on/off, `r` apply now, `D` connect another DNS account. From the shell: `bastion ports`, `bastion ports sync`, `bastion apply`.
 
 ## Updating Bastion itself
 

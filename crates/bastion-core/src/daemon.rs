@@ -134,6 +134,7 @@ pub fn tick(h: &Home) {
                     }
                 }
             }
+            let mut issued = false;
             for c in cfg.certs.iter().filter(|c| c.enabled) {
                 if crate::acme::due(h, c, crate::ddns::now()) {
                     println!("{} cert {}: requesting from {}", stamp(), c.name, c.ca);
@@ -145,6 +146,13 @@ pub fn tick(h: &Home) {
                         if m.ok { "ok" } else { "FAILED" },
                         m.message
                     );
+                    issued |= m.ok;
+                }
+            }
+            // switch the sites that were waiting for a certificate to HTTPS
+            if issued && !cfg.ports.is_empty() {
+                for l in crate::ports::sync(h, &cfg).1 {
+                    println!("{} ports: {l}", stamp());
                 }
             }
         }

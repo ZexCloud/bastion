@@ -173,6 +173,11 @@ pub fn access() -> Access {
         let _ = std::fs::remove_file(&probe);
         return Access::Direct;
     }
+    sudo_state()
+}
+
+/// What running something as root would take.
+pub fn sudo_state() -> Access {
     if Command::new("sudo").arg("-V").output().is_err() {
         return Access::NoSudo;
     }
@@ -309,6 +314,23 @@ pub fn apply(h: &Home, u: &Update, how: Priv) -> Result<String> {
 /// One sudo call that copies every file next to its destination and renames it into place.
 /// The paths are passed as arguments to a fixed script, never spliced into it.
 fn sudo_install(files: &[(std::path::PathBuf, std::path::PathBuf)], how: Priv) -> Result<()> {
+    let mut args: Vec<std::ffi::OsString> = [
+        "sh",
+        "-c",
+        r#"set -e; while [ "$#" -gt 1 ]; do install -m 0755 "$1" "$2.update" && mv -f "$2.update" "$2"; shift 2; done"#,
+        "bastion-update",
+    ]
+    .map(Into::into)
+    .into();
+    for (s, d) in files {
+        args.push(s.into());
+        args.push(d.into());
+    }
+    sudo_run(&args, how).context("installing with sudo failed")
+}
+
+/// Run one command as root.
+pub fn sudo_run(args: &[std::ffi::OsString], how: Priv) -> Result<()> {
     use std::io::Write;
     let mut c = Command::new("sudo");
     match &how {
@@ -320,18 +342,8 @@ fn sudo_install(files: &[(std::path::PathBuf, std::path::PathBuf)], how: Priv) -
         }
         _ => {}
     }
-    c.args([
-        "--",
-        "sh",
-        "-c",
-        r#"set -e; while [ "$#" -gt 1 ]; do install -m 0755 "$1" "$2.update" && mv -f "$2.update" "$2"; shift 2; done"#,
-        "bastion-update",
-    ]);
-    for (s, d) in files {
-        c.arg(s).arg(d);
-    }
-    let pw = matches!(how, Priv::Password(_));
-    if pw {
+    c.arg("--").args(args);
+    if matches!(how, Priv::Password(_)) {
         c.stdin(std::process::Stdio::piped());
     } else if !matches!(how, Priv::Tty) {
         c.stdin(std::process::Stdio::null());
@@ -349,8 +361,7 @@ fn sudo_install(files: &[(std::path::PathBuf, std::path::PathBuf)], how: Priv) -
     }
     let o = child.wait_with_output()?;
     if !o.status.success() {
-        let err = String::from_utf8_lossy(&o.stderr);
-        bail!("installing with sudo failed: {}", err.trim());
+        bail!("{}", String::from_utf8_lossy(&o.stderr).trim());
     }
     Ok(())
 }
