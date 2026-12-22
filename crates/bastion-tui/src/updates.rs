@@ -68,3 +68,45 @@ pub fn submit_password(app: &mut App, u: &selfupdate::Update, f: &mut Form) -> R
     run(app, Box::new(u.clone()), selfupdate::Priv::Password(pw));
     Ok(())
 }
+
+/// Make Bastion start at boot: a service for the whole machine, so root is needed once.
+pub fn install_service(app: &mut App) {
+    use selfupdate::{Access, Priv};
+    match selfupdate::sudo_state() {
+        Access::Direct | Access::Passwordless => run_install(app, Priv::NoPrompt),
+        Access::NeedsPassword => {
+            app.modal = Modal::Form(
+                FormId::SudoService,
+                Form::new(
+                    "sudo password",
+                    vec![Field::secret(
+                        "Password",
+                        "to start Bastion at every boot. Used once for sudo, never saved",
+                    )],
+                ),
+            );
+        }
+        Access::NoSudo => app.say(
+            "sudo is not installed: run `bastion daemon install --system` as root",
+            false,
+        ),
+    }
+}
+
+fn run_install(app: &mut App, how: selfupdate::Priv) {
+    let h = app.home.clone();
+    app.spawn("setting up the start at boot", move || {
+        bastion_core::daemon::install_unit(&h, true, how)
+    });
+}
+
+pub fn submit_service(app: &mut App, f: &mut Form) -> Result<()> {
+    use zeroize::Zeroize;
+    let pw = zeroize::Zeroizing::new(f.get(0).to_string());
+    f.fields[0].value.zeroize();
+    anyhow::ensure!(!pw.is_empty(), "type your password");
+    anyhow::ensure!(app.busy.is_none(), "busy, try again in a moment");
+    selfupdate::check_password(&pw)?;
+    run_install(app, selfupdate::Priv::Password(pw));
+    Ok(())
+}

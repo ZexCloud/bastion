@@ -562,6 +562,21 @@ fn known_ports(h: &Home) -> Vec<u16> {
     v
 }
 
+/// Start again the ports that were open before a reboot. Returns what is still down.
+pub fn resume(h: &Home, cfg: &Config) -> Vec<String> {
+    let known = known_ports(h);
+    plan(h, cfg)
+        .instances
+        .iter()
+        .filter(|i| known.contains(&i.port) && instance_status(h, i.port) == Status::Stopped)
+        .filter_map(|i| {
+            start_instance(h, i)
+                .err()
+                .map(|e| format!("port {}: {e:#}", i.port))
+        })
+        .collect()
+}
+
 /// Bring the running proxies in line with the entries: start what is needed, reload what runs,
 /// stop what is no longer wanted. Returns one line per thing that happened or went wrong.
 pub fn sync(h: &Home, cfg: &Config) -> (bool, Vec<String>) {

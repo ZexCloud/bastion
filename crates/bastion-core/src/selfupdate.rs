@@ -178,6 +178,9 @@ pub fn access() -> Access {
 
 /// What running something as root would take.
 pub fn sudo_state() -> Access {
+    if uid() == 0 {
+        return Access::Direct;
+    }
     if Command::new("sudo").arg("-V").output().is_err() {
         return Access::NoSudo;
     }
@@ -332,6 +335,14 @@ fn sudo_install(files: &[(std::path::PathBuf, std::path::PathBuf)], how: Priv) -
 /// Run one command as root.
 pub fn sudo_run(args: &[std::ffi::OsString], how: Priv) -> Result<()> {
     use std::io::Write;
+    if uid() == 0 {
+        let o = Command::new(&args[0]).args(&args[1..]).output()?;
+        if !o.status.success() {
+            let why = String::from_utf8_lossy(&o.stderr).trim().to_string();
+            bail!("{why} ({})", o.status);
+        }
+        return Ok(());
+    }
     let mut c = Command::new("sudo");
     match &how {
         Priv::Password(_) => {
@@ -361,7 +372,28 @@ pub fn sudo_run(args: &[std::ffi::OsString], how: Priv) -> Result<()> {
     }
     let o = child.wait_with_output()?;
     if !o.status.success() {
-        bail!("{}", String::from_utf8_lossy(&o.stderr).trim());
+        let why = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        if why.is_empty() {
+            bail!("it did not work ({})", o.status);
+        }
+        bail!("{why}");
     }
     Ok(())
+}
+
+/// Who runs this program (0 = root).
+pub fn uid() -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata("/proc/self").map_or(u32::MAX, |m| m.uid())
+}
+
+/// The path of this program. After an update the running one is gone from the disk, and Linux then
+/// adds " (deleted)"; the new one is at the same place.
+pub fn own_exe() -> Result<std::path::PathBuf> {
+    let p = std::env::current_exe().context("finding my own executable")?;
+    let s = p.to_string_lossy();
+    Ok(match s.strip_suffix(" (deleted)") {
+        Some(s) if !p.exists() => s.into(),
+        _ => p,
+    })
 }

@@ -585,11 +585,13 @@ fn systemd_unit_runs_the_daemon_with_this_home() {
     let h = bastion_core::Home {
         root: "/srv/bst".into(),
     };
-    let u = bastion_core::daemon::unit_text(&h, std::path::Path::new("/usr/bin/bastion"), false);
+    let u = bastion_core::daemon::unit_text(&h, std::path::Path::new("/usr/bin/bastion"), None);
     assert!(u.contains("ExecStart=/usr/bin/bastion --home /srv/bst daemon run"));
     assert!(u.contains("WantedBy=default.target"));
     assert!(u.contains("Restart=on-failure"));
-    let s = bastion_core::daemon::unit_text(&h, std::path::Path::new("/usr/bin/bastion"), true);
+    let s =
+        bastion_core::daemon::unit_text(&h, std::path::Path::new("/usr/bin/bastion"), Some(1000));
+    assert!(!u.contains("User=") && s.contains("User=1000\n") && s.contains("KillMode=process"));
     assert!(s.contains("WantedBy=multi-user.target"));
 }
 
@@ -1382,4 +1384,105 @@ fn a_second_certificate_request_takes_what_the_first_one_got() {
     first.join().unwrap();
     assert!(m.ok, "{}", m.message);
     let _ = std::fs::remove_dir_all(&h.root);
+}
+
+#[test]
+fn saving_keeps_what_others_changed_in_the_file() {
+    let h = Home {
+        root: std::env::temp_dir().join(format!("bastion-merge-{}", std::process::id())),
+    };
+    let _ = std::fs::remove_dir_all(&h.root);
+    let row = |n: &str| {
+        toml::from_str::<bastion_core::ports::Expose>(&format!(
+            "name='{n}'\nkind='tcp'\npublic_port=2222\ntarget='127.0.0.1:1'"
+        ))
+        .unwrap()
+    };
+    let mut first = Config::default();
+    first.ports = vec![row("a"), row("b"), row("c")];
+    first.ddns.entries = vec![
+        toml::from_str("name='home'\nhost='example.org'\naccount='d'\nipv4=true\nipv6='address'")
+            .unwrap(),
+    ];
+    first.save(&h).unwrap();
+
+    // a dashboard is open while the command line switches IPv6 off, deletes b and adds x
+    let mut open = Config::load(&h).unwrap();
+    let mut cli = Config::load(&h).unwrap();
+    cli.ddns.entries[0].ipv6 = Default::default();
+    cli.ports.remove(1);
+    cli.ports.push(row("x"));
+    cli.proxy.listen_port = 8080;
+    assert!(cli.save(&h).unwrap().is_empty());
+    // the dashboard then adds a row, and changes one
+    open.ports.push(row("wiki"));
+    open.ports[0].public_port = 3333;
+    assert!(open.save(&h).unwrap().is_empty());
+    let now = Config::load(&h).unwrap();
+    assert_eq!(now.ddns.entries[0].ipv6, bastion_core::ddns::V6Mode::Off);
+    let names: Vec<&str> = now.ports.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["a", "c", "wiki", "x"]);
+    assert_eq!(
+        (now.ports[0].public_port, now.proxy.listen_port),
+        (3333, 8080)
+    );
+
+    // saving again from the same, still outdated memory changes nothing back
+    open.ui.theme = "nord".into();
+    open.save(&h).unwrap();
+    let now = Config::load(&h).unwrap();
+    assert_eq!(now.ddns.entries[0].ipv6, bastion_core::ddns::V6Mode::Off);
+    assert_eq!((now.ports.len(), now.ui.theme.as_str()), (4, "nord"));
+
+    // the same thing changed on both sides: ours is kept, and it says so
+    let mut a = Config::load(&h).unwrap();
+    let mut b = Config::load(&h).unwrap();
+    b.ports[0].target = "127.0.0.1:5".into();
+    b.save(&h).unwrap();
+    a.ports[0].target = "127.0.0.1:6".into();
+    assert_eq!(a.save(&h).unwrap(), ["ports.a.target"]);
+    assert_eq!(Config::load(&h).unwrap().ports[0].target, "127.0.0.1:6");
+
+    // a file with a mistake in it is not overwritten
+    std::fs::write(h.config_file(), "[proxy\noops").unwrap();
+    assert!(a.save(&h).is_err());
+    assert!(
+        std::fs::read_to_string(h.config_file())
+            .unwrap()
+            .contains("oops")
+    );
+    let _ = std::fs::remove_dir_all(&h.root);
+}
+
+#[test]
+fn sites_with_https_may_share_a_connection() {
+    let app = |n: &str, tls: Tls| App {
+        name: n.into(),
+        server_name: format!("{n}.example.org"),
+        upstreams: vec![Upstream {
+            location: "127.0.0.1:1".into(),
+            tls: false,
+        }],
+        load_balance: LoadBalance::None,
+        tls,
+        https_redirection: true,
+        group: String::new(),
+    };
+    let on = |c: &ProxyConfig| {
+        let v: toml::Value = toml::from_str(&c.render(&home())).unwrap();
+        v.get("experimental")
+            .and_then(|e| e.get("ignore_sni_consistency"))
+            .and_then(toml::Value::as_bool)
+            == Some(true)
+    };
+    let mut c = ProxyConfig {
+        acme_email: "a@example.org".into(),
+        ..Default::default()
+    };
+    c.apps = vec![app("a", Tls::Acme), app("b", Tls::Off)];
+    assert!(!on(&c), "one HTTPS site has nothing to share");
+    c.apps.push(app("c", Tls::Acme));
+    assert!(on(&c));
+    c.shared_connections = false;
+    assert!(!on(&c));
 }

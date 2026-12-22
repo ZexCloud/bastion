@@ -302,11 +302,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
             return;
         }
         KeyCode::Char('i') => {
-            let h = app.home.clone();
-            app.spawn("installing the systemd service", move || {
-                bastion_core::daemon::install_unit(&h, false)
-            });
-            return;
+            return crate::updates::install_service(app);
         }
         KeyCode::Char('A') => return open_account(app, None),
         KeyCode::Char('E') => {

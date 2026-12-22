@@ -99,6 +99,15 @@ impl Service {
         })
     }
 
+    /// Started, and neither stopped by us nor alive: it died, or the machine was restarted.
+    pub fn lost(self, h: &Home) -> bool {
+        self.pid_path(h).exists() && self.status(h) == Status::Stopped
+    }
+
+    pub fn forget(self, h: &Home) {
+        let _ = std::fs::remove_file(self.pid_path(h));
+    }
+
     pub fn status(self, h: &Home) -> Status {
         let Ok(s) = std::fs::read_to_string(self.pid_path(h)) else {
             return Status::Stopped;
@@ -276,15 +285,21 @@ impl Service {
         let Status::Running(pid) = self.status(h) else {
             return Ok(());
         };
+        // without this note it is not brought back after a reboot (see `daemon`)
+        let forget = || {
+            let _ = std::fs::remove_file(self.pid_path(h));
+        };
         let p = Pid::from_raw(pid as i32);
         kill(p, Signal::SIGTERM)?;
         for _ in 0..30 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             if self.status(h) == Status::Stopped {
+                forget();
                 return Ok(());
             }
         }
         kill(p, Signal::SIGKILL)?;
+        forget();
         Ok(())
     }
 

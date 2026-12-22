@@ -68,7 +68,7 @@ impl Fix {
             Self::StartDaemon => "start the background process".into(),
             Self::RouterOn => "let Bastion open them on the router (UPnP)".into(),
             Self::ClearV6 { .. } => "remove the old IPv6 address".into(),
-            Self::InstallService => "start it at every boot (systemd user service)".into(),
+            Self::InstallService => "start Bastion at every boot (asks for sudo once)".into(),
         }
     }
 }
@@ -406,8 +406,8 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
             ));
         } else if !crate::daemon::unit_enabled() {
             out.push(issue(
-                "the background process will not come back after a reboot",
-                Some(Fix::InstallService),
+                "after a reboot nothing comes back by itself: not your sites, DNS updates, nor certificate renewals",
+                crate::daemon::has_systemd().then_some(Fix::InstallService),
             ));
         }
     }
@@ -485,7 +485,9 @@ pub fn apply(cfg: &mut Config, fix: &Fix) -> Result<()> {
 /// The slow half of a fix (processes, proxies). Returns what to tell the user.
 pub fn after(h: &Home, cfg: &Config, fix: &Fix) -> Result<String> {
     match fix {
-        Fix::InstallService => return crate::daemon::install_unit(h, false),
+        Fix::InstallService => {
+            return crate::daemon::install_unit(h, true, crate::selfupdate::Priv::NoPrompt);
+        }
         Fix::StartDaemon => {
             crate::daemon::start(h)?;
             return Ok("background process started".into());
@@ -668,6 +670,47 @@ pub fn doctor(h: &Home, cfg: &Config) -> (bool, Vec<String>) {
             out.push(format!("  ✗ {why}"));
         }
         out.push(String::new());
+    }
+    // a browser may ask for one site over the connection it opened for another
+    let tls: Vec<&str> = px
+        .apps
+        .iter()
+        .filter(|a| a.tls != Tls::Off)
+        .map(|a| a.server_name.as_str())
+        .collect();
+    if let [first, second, ..] = tls[..] {
+        let port = cfg.proxy.listen_port_tls;
+        let r = crate::http::get(
+            &format!("https://{first}:{port}/"),
+            &[("Host", second)],
+            &[
+                "--resolve",
+                &format!("{first}:{port}:127.0.0.1"),
+                "--max-time",
+                "10",
+            ],
+        );
+        match r {
+            Ok(r) if r.status == 421 => {
+                fine = false;
+                out.push(format!("  ✗ the proxy refuses {second} on a connection opened for {first} (error 421), which browsers do try"));
+                out.push(
+                    if cfg.proxy.shared_connections {
+                        "    press r on the Ports tab to renew the proxy's settings"
+                    } else {
+                        "    switch 'Shared conn.' on: HTTP proxy tab, p"
+                    }
+                    .into(),
+                );
+                out.push(String::new());
+            }
+            Ok(_) => {
+                out.push("  ✓ browsers may use one connection for several of your sites".into());
+                out.push(String::new());
+            }
+            // the sites' own checks above say what is wrong
+            Err(_) => {}
+        }
     }
     let plan = ports::plan(h, cfg);
     for (e, v) in cfg.ports.iter().zip(&plan.verdicts) {

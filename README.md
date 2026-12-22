@@ -133,11 +133,12 @@ Free HTTPS certificates through ACME with the **DNS-01 challenge**: no inbound p
 
 Dynamic DNS and certificate renewal need something that runs regularly. Pick one:
 
-* **systemd service:** `bastion daemon install` (or `i` on the DDNS tab) installs a user unit and starts it. For boot without logging in, run once `sudo loginctl enable-linger $USER`. `bastion daemon install --system` (as root) makes a system unit instead.
+* **systemd service (recommended):** press `!` and Enter on the reboot warning, or `i` on the DDNS tab, or run `bastion daemon install --system`. It asks for your sudo password once, installs `bastion.service`, starts it and checks that it is active. It runs as you, not as root, and starts at boot without anyone logging in. After a reboot it also starts the proxies, name server and git host that were running before; what you had stopped stays stopped. WireGuard tunnels are not included.
+* **User service:** `bastion daemon install` needs no root, but only starts at boot after `sudo loginctl enable-linger $USER`.
 * **Your own scheduler:** `bastion tick` does one pass of everything that is due and exits. Example cron line: `* * * * * bastion --home ~/.bastion tick`. Or a systemd timer that runs the same command every minute. Passes never overlap (a lock file), so mixing with the daemon is safe.
 * **Built-in fallback:** `bastion daemon start` (also started by `bastion apply`) runs a detached process. It does not survive a reboot by itself.
 
-`--home` matters if you do not use `~/.bastion`. The systemd unit is untested on a real boot; `tick` and the unit text are covered by tests.
+`--home` matters if you do not use `~/.bastion`. The service is untested on a real boot; a reboot was only simulated.
 
 ## ZeroSSL
 
@@ -194,6 +195,10 @@ Visitors arrive at your home router first, which has to send them on to this mac
 
 From the shell: `bastion router`, `bastion router on | off | sync`, `bastion router skip 80/tcp`. Any program in your home network can use UPnP, which is why some routers have it switched off.
 
+## Several sites, one connection
+
+When a certificate covers several of your sites, browsers may load the second one over the connection they opened for the first. rpxy refuses that by default (error 421), and some browsers then show an error instead of trying again. Bastion therefore allows it as soon as two sites have HTTPS (`ignore_sni_consistency` in rpxy). **Shared conn.** in the HTTP proxy settings (`p`) turns that off.
+
 ## Host your own site: `n`
 
 On the Ports tab press `n`, type a name (`hello.example.org`) and, if you like, a heading and some text. Bastion makes a folder with a first page and serves it; the name, HTTPS and the on/off switch work as for any other row. You need no web server.
@@ -220,6 +225,10 @@ The header shows `⚠ n problems` when the settings cannot work, and saving some
 * an app that does not answer, or a stopped (or not boot-started) background process.
 
 `c` on that screen, or `bastion doctor`, follows each website: name resolves → it is this machine → port listening → certificate → app answers → proxy serves it, and stops at the first broken link. These checks run on the server, so they cannot prove the internet can reach it.
+
+## Changing settings from two places
+
+`bastion.toml` may be changed while a dashboard is open: by the command line, a second dashboard or an editor. The dashboard notices and reloads it. Saving only writes what was changed on that side and keeps the rest; if both sides changed the same setting, the one saving last wins and the dashboard says which it was. A file with a mistake in it is reported and never overwritten.
 
 ## Updating Bastion itself
 

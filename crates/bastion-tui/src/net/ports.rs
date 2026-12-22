@@ -647,6 +647,8 @@ fn apply_with(app: &mut App, word: &str, grant: Option<Priv>) {
         {
             return Job::Failed(format!("{e:#}"));
         }
+        // with what others changed in the file meanwhile
+        let cfg = bastion_core::Config::load(&h).unwrap_or(cfg);
         let changes = auto::provision(&h, &cfg);
         let mut cfg = cfg;
         changes.apply(&mut cfg);

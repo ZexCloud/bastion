@@ -165,6 +165,11 @@ pub fn key(app: &mut App, k: KeyEvent) {
                             p.acme_email.clone(),
                             "Let's Encrypt contact; required for automatic certificates",
                         ),
+                        Field::toggle(
+                            "Shared conn.",
+                            p.shared_connections,
+                            "browsers may load several of your sites over one connection; off = error 421 for some",
+                        ),
                     ],
                 ),
             );
@@ -331,6 +336,7 @@ pub fn submit_settings(app: &mut App, f: &mut Form) -> Result<()> {
     app.cfg.proxy.listen_port = http;
     app.cfg.proxy.listen_port_tls = https;
     app.cfg.proxy.acme_email = f.get(2).into();
+    app.cfg.proxy.shared_connections = f.yes(3);
     applied(app);
     Ok(())
 }

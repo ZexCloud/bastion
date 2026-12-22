@@ -127,6 +127,7 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::RemoteRec(i) => zones::submit_record(app, *i, form),
         FormId::RemoteZone => zones::submit_zone(app, form),
         FormId::ConnectDns(then_add) => ports::submit_connect(app, *then_add, form),
+        FormId::SudoService => crate::updates::submit_service(app, form),
         FormId::SudoPorts => ports::submit_sudo(app, form),
         FormId::Site(i) => sites::submit(app, *i, form),
         FormId::Group(c, i) => groups::submit_assign(app, *c, *i, form),
@@ -248,7 +249,7 @@ pub fn run_action(app: &mut App, a: Action) {
     clamp(app);
 }
 
-fn clamp(app: &mut App) {
+pub fn clamp(app: &mut App) {
     fn fix(s: &mut TableState, len: usize) {
         s.select(if len == 0 {
             None

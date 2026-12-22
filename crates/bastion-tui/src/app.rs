@@ -139,6 +139,8 @@ pub enum FormId {
     /// what to open afterwards: `true` = host a site, `false` = open a port
     ConnectDns(Option<bool>),
     SudoPorts,
+    /// the sudo password for the service that starts Bastion at boot
+    SudoService,
 }
 
 #[derive(Clone)]
@@ -234,6 +236,45 @@ pub struct App {
     pub last_sample: Instant,
     pub terms: Terminals,
     pub busy: Option<String>,
+    /// the settings file as last read or written (time, size, inode)
+    cfg_stamp: Stamp,
+}
+
+type Stamp = Option<(std::time::SystemTime, u64, u64)>;
+
+fn stamp(h: &Home) -> Stamp {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(h.config_file()).ok()?;
+    Some((m.modified().ok()?, m.len(), m.ino()))
+}
+
+/// Is every list in `new` the old one, at most with entries added at its end?
+fn keeps_positions(old: &Config, new: &Config) -> bool {
+    fn same<T>(a: &[T], b: &[T], n: impl Fn(&T) -> &str) -> bool {
+        b.len() >= a.len() && a.iter().zip(b).all(|(x, y)| n(x) == n(y))
+    }
+    same(&old.ports, &new.ports, |x| &x.name)
+        && same(&old.proxy.apps, &new.proxy.apps, |x| &x.name)
+        && same(&old.l4.routes, &new.l4.routes, |x| &x.name)
+        && same(&old.ddns.entries, &new.ddns.entries, |x| &x.name)
+        && same(&old.dns_accounts, &new.dns_accounts, |x| &x.name)
+        && same(&old.certs, &new.certs, |x| &x.name)
+        && same(&old.nameserver.zones, &new.nameserver.zones, |x| &x.name)
+        && same(&old.wireguard.interfaces, &new.wireguard.interfaces, |x| {
+            &x.name
+        })
+        && old
+            .nameserver
+            .zones
+            .iter()
+            .zip(&new.nameserver.zones)
+            .all(|(a, b)| b.records.len() >= a.records.len())
+        && old
+            .wireguard
+            .interfaces
+            .iter()
+            .zip(&new.wireguard.interfaces)
+            .all(|(a, b)| same(&a.peers, &b.peers, |x| &x.name))
 }
 
 /// Results of background work.
@@ -316,7 +357,9 @@ impl App {
             sys_sampler: Default::default(),
             sys_disks_at: None,
             busy: None,
+            cfg_stamp: None,
         };
+        a.cfg_stamp = stamp(&a.home);
         a.sample();
         // first run on a fresh install: show the walkthrough once
         if !a.cfg.ui.seen_guide && a.cfg.ports.is_empty() && a.cfg.proxy.apps.is_empty() {
@@ -334,10 +377,68 @@ impl App {
     }
 
     pub fn save(&mut self) {
-        if let Err(e) = self.cfg.save(&self.home) {
-            self.say(format!("could not save config: {e:#}"), false);
+        match self.cfg.save(&self.home) {
+            Err(e) => self.say(format!("could not save the settings: {e:#}"), false),
+            Ok(clash) => {
+                // when nobody else wrote, memory and file agree and `sync_settings` has nothing to do
+                self.sync_settings(true);
+                if !clash.is_empty() {
+                    self.say(
+                        format!(
+                            "also changed outside this dashboard: {}. What you entered here was kept",
+                            clash.join(", ")
+                        ),
+                        false,
+                    );
+                }
+            }
         }
         self.health.changed();
+    }
+
+    /// Take over what somebody else wrote to the settings file. `saving` = in the middle of an
+    /// action that may still use positions in the lists, so take only what keeps those valid;
+    /// the rest follows on the next tick.
+    fn sync_settings(&mut self, saving: bool) {
+        let now = stamp(&self.home);
+        if now == self.cfg_stamp || now.is_none() {
+            return;
+        }
+        let new = match Config::load(&self.home) {
+            Ok(c) => c,
+            Err(e) => {
+                self.cfg_stamp = now;
+                self.say(
+                    format!(
+                        "the settings file was changed and has a mistake, so it is ignored: {e:#}"
+                    ),
+                    false,
+                );
+                return;
+            }
+        };
+        if new.same_as(&self.cfg) {
+            self.cfg = new;
+            self.cfg_stamp = now;
+            return;
+        }
+        if saving && !keeps_positions(&self.cfg, &new) {
+            return;
+        }
+        self.cfg_stamp = now;
+        self.cfg = new;
+        let _ = crate::theme::apply(&self.cfg.ui.theme, &self.cfg.ui.colors);
+        if let Ok(g) = bastion_core::filter::compile(&self.cfg.ui.interfaces.grep) {
+            self.iface_grep = g;
+        }
+        net::clamp(self);
+        self.health.changed();
+        if !saving {
+            self.say(
+                "settings were changed outside this dashboard: reloaded",
+                true,
+            );
+        }
     }
 
     /// Run slow work (downloads, wg-quick) off the UI thread.
@@ -378,6 +479,13 @@ impl App {
 
     /// Called about once a second and on any event.
     pub fn tick(&mut self) {
+        // an open form or question refers to entries by position: wait until it is closed
+        if matches!(
+            self.modal,
+            Modal::None | Modal::Health(_) | Modal::Router(_) | Modal::Guide | Modal::Text { .. }
+        ) {
+            self.sync_settings(false);
+        }
         crate::health::tick(self);
         while let Ok(j) = self.rx.try_recv() {
             self.busy = None;

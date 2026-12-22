@@ -130,7 +130,7 @@ enum DaemonCmd {
     Start,
     Stop,
     Status,
-    /// Run at boot under systemd (user unit; --system for /etc, needs root)
+    /// Run at boot under systemd (--system starts without a login and asks for sudo; otherwise a user unit)
     Install {
         #[arg(long)]
         system: bool,
@@ -331,7 +331,14 @@ fn main() -> Result<()> {
                     println!("stopped");
                 }
                 DaemonCmd::Install { system } => {
-                    println!("{}", bastion_core::daemon::install_unit(&home, system)?)
+                    println!(
+                        "{}",
+                        bastion_core::daemon::install_unit(
+                            &home,
+                            system,
+                            bastion_core::selfupdate::Priv::Tty
+                        )?
+                    )
                 }
                 DaemonCmd::Uninstall { system } => {
                     bastion_core::daemon::uninstall_unit(system)?;

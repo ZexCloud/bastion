@@ -107,6 +107,9 @@ pub fn key(app: &mut App, sel: usize, k: KeyEvent) {
                 app.say("busy, wait for the current task", false);
                 return;
             }
+            if fix == check::Fix::InstallService {
+                return crate::updates::install_service(app);
+            }
             if let Err(e) = check::apply(&mut app.cfg, &fix) {
                 app.say(format!("{e:#}"), false);
                 return;

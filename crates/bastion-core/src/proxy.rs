@@ -99,6 +99,10 @@ pub struct ProxyConfig {
     pub listen_port_tls: u16,
     #[serde(default)]
     pub acme_email: String,
+    /// Let a browser use one connection for several sites. Browsers do that by themselves when a
+    /// certificate covers both names; refused, some show an error (421) instead of trying again.
+    #[serde(default = "yes")]
+    pub shared_connections: bool,
     #[serde(default)]
     pub apps: Vec<App>,
 }
@@ -109,6 +113,7 @@ impl Default for ProxyConfig {
             listen_port: 80,
             listen_port_tls: 443,
             acme_email: String::new(),
+            shared_connections: true,
             apps: vec![],
         }
     }
@@ -235,6 +240,10 @@ impl ProxyConfig {
                 ups.join(", "),
                 q(a.load_balance.as_str())
             );
+        }
+        // before [experimental.acme]; only sites with HTTPS can share a connection
+        if self.shared_connections && self.apps.iter().filter(|a| a.tls != Tls::Off).count() > 1 {
+            o.push_str("\n[experimental]\nignore_sni_consistency = true\n");
         }
         if self.apps.iter().any(|a| a.tls == Tls::Acme) {
             let _ = writeln!(
