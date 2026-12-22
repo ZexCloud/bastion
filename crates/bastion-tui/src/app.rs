@@ -1123,16 +1123,7 @@ impl App {
         let s = &self.sys;
         let inner_w = r.width.saturating_sub(2) as usize;
         let bar_w = inner_w.saturating_sub(5 + 1 + 11).clamp(4, 16);
-        let gb = |b: u64| {
-            let g = b as f64 / 1_073_741_824.0;
-            if g >= 100.0 {
-                format!("{g:.0}G")
-            } else if g >= 1.0 {
-                format!("{g:.1}G")
-            } else {
-                format!("{:.0}M", b as f64 / 1_048_576.0)
-            }
-        };
+        let gb = bastion_core::sysinfo::short_bytes;
         let color = |p: f64| {
             if p >= 0.9 {
                 bad()
@@ -1169,12 +1160,35 @@ impl App {
                 ratio(s.ram_used, s.ram_total),
                 format!("{}/{}", gb(s.ram_used), gb(s.ram_total)),
             ));
-            if let Some(z) = &s.zram {
-                lines.push(row(
-                    "zram",
-                    ratio(z.stored, z.size),
-                    format!("{}→{}", gb(z.stored), gb(z.ram_used)),
-                ));
+            match &s.zram {
+                Some(z) => {
+                    lines.push(row(
+                        "zram",
+                        ratio(z.stored, z.size),
+                        format!("{}/{}", gb(z.stored), gb(z.size)),
+                    ));
+                    // how well it compresses, when that says something and nothing has to make room
+                    let disks = if s.disks.is_empty() {
+                        0
+                    } else {
+                        1 + s.disks.len()
+                    };
+                    let rest = usize::from(s.swap_total > 0) + disks;
+                    if z.stored >= 1_048_576
+                        && z.ram_used > 0
+                        && lines.len() + 1 + rest + 2 <= r.height as usize
+                    {
+                        lines.push(Line::from(Span::styled(
+                            format!(
+                                "     in {} RAM ({:.1}x)",
+                                gb(z.ram_used),
+                                z.stored as f64 / z.ram_used as f64
+                            ),
+                            dim(),
+                        )));
+                    }
+                }
+                None => lines.push(Line::from(Span::styled("zram none", dim()))),
             }
             if s.swap_total > 0 {
                 lines.push(row(

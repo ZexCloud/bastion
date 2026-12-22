@@ -147,7 +147,7 @@ If you already have a ZeroSSL account, create EAB credentials in its dashboard (
 
 ## Sidebar resources
 
-Under the goals list, the sidebar shows CPU (whole machine, not per core), **RAM**, **zram** (data stored → real RAM it takes) and **Swap** (real disks only; zram swap is not counted twice), then your disks if there is height left. `M` merges RAM and swap into one bar. RAM "used" does not count cache the kernel can drop. Disks with the same device mounted twice (btrfs subvolumes) show once.
+Under the goals list, the sidebar shows CPU (whole machine, not per core), **RAM**, **zram** (data stored out of the device's size and, when there is room, the real RAM it takes and how well it compresses) and **Swap** (real disks only; zram swap is not counted twice), then your disks if there is height left. `M` merges RAM and swap into one bar. RAM "used" does not count cache the kernel can drop. Disks with the same device mounted twice (btrfs subvolumes) show once.
 
 ## Git host reachability
 

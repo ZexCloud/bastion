@@ -1575,3 +1575,12 @@ fn ipv6_is_published_only_when_it_can_work() {
     st.direct = true;
     assert!(yes(true, &st), "no router in front");
 }
+
+#[test]
+fn sidebar_sizes_are_short_and_never_hide_a_little() {
+    let s = bastion_core::sysinfo::short_bytes;
+    assert_eq!(s(0), "0M");
+    assert_eq!(s(8192), "8K");
+    assert_eq!(s(468_107_264), "446M");
+    assert_eq!(s(4_111_990_784), "3.8G");
+}

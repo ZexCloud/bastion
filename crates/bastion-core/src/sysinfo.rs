@@ -101,6 +101,14 @@ fn zram_stats() -> Option<Zram> {
         if !n.starts_with("zram") {
             continue;
         }
+        let size = std::fs::read_to_string(e.path().join("disksize"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        // the module makes an empty device that nobody has set up
+        if size == 0 {
+            continue;
+        }
         let mm = std::fs::read_to_string(e.path().join("mm_stat")).unwrap_or_default();
         let f: Vec<u64> = mm
             .split_whitespace()
@@ -110,13 +118,24 @@ fn zram_stats() -> Option<Zram> {
             z.stored += f[0];
             z.ram_used += f[2];
         }
-        z.size += std::fs::read_to_string(e.path().join("disksize"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .unwrap_or(0);
+        z.size += size;
         any = true;
     }
     any.then_some(z)
+}
+
+/// `1.5G`, `446M`, `8K`: short enough for the sidebar. A little is never shown as nothing.
+pub fn short_bytes(b: u64) -> String {
+    let g = b as f64 / 1_073_741_824.0;
+    if g >= 100.0 {
+        format!("{g:.0}G")
+    } else if g >= 1.0 {
+        format!("{g:.1}G")
+    } else if b == 0 || b >= 1_048_576 {
+        format!("{:.0}M", b as f64 / 1_048_576.0)
+    } else {
+        format!("{}K", b.div_ceil(1024))
+    }
 }
 
 const REAL_FS: [&str; 12] = [
