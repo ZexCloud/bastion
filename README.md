@@ -203,7 +203,7 @@ On the Ports tab press `n`, type a name (`hello.example.org`) and, if you like, 
 * **For a while:** **Online for** closes it by itself after an hour, a day, a week... The files stay; `e` gives it more time.
 * **For a friend:** set a **Password** (any user name works). It is only ever asked for over HTTPS. The name of every site with a certificate is listed publicly, so an unusual name alone keeps nothing private.
 
-Only plain files are served (HTML, CSS, JavaScript, images, downloads), nothing runs on the server. Hidden files and links leading out of the folder are never served, and folders holding private data (your home, Bastion's own) are refused. The background process does the serving, on `127.0.0.1:8911` behind the HTTP proxy (`[sites] port` in `bastion.toml`), so install it to start at boot (`!` offers that).
+Only plain files are served (HTML, CSS, JavaScript, images, downloads), nothing runs on the server. Hidden files, backup copies (`index.html.bak`, `index.bak.html`, `index.html~`, `.old`, `.orig`, `.save`, `.swp`, `.tmp`...) and links leading out of the folder are never served or listed. **Every other file in the folder can be opened by anyone who knows or guesses its name**, linked or not, so keep private things elsewhere. Folders holding private data (your home, Bastion's own) are refused as a site's folder. The background process does the serving, on `127.0.0.1:8911` behind the HTTP proxy (`[sites] port` in `bastion.toml`), so install it to start at boot (`!` offers that).
 
 ## Groups: `g` and `G`
 

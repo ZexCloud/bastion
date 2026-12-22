@@ -1015,6 +1015,16 @@ fn hosted_sites_serve_only_what_they_should() {
     std::fs::create_dir_all(files.join("sub dir")).unwrap();
     std::fs::write(files.join("a b#.txt"), "hello file").unwrap();
     std::fs::write(files.join(".hidden"), "SECRET").unwrap();
+    for n in [
+        "index.html.bak",
+        "index.bak.html",
+        "a.txt~",
+        "Page.OLD",
+        "x.html.bak2",
+    ] {
+        std::fs::write(files.join(n), "SECRET").unwrap();
+    }
+    std::os::unix::fs::symlink(files.join(".hidden"), files.join("nice.txt")).unwrap();
     std::fs::write(h.root.join("outside.txt"), "SECRET").unwrap();
     std::os::unix::fs::symlink(h.root.join("outside.txt"), files.join("link.txt")).unwrap();
 
@@ -1063,6 +1073,22 @@ fn hosted_sites_serve_only_what_they_should() {
         "{r}"
     );
     assert!(!r.contains("hidden"), "{r}");
+    assert!(
+        !r.contains("bak") && !r.contains("OLD") && !r.contains('~'),
+        "{r}"
+    );
+    assert_eq!(sites::withheld_copies(&files).len(), 5);
+    for fine in [
+        "index.html",
+        "video.mp4",
+        "old.html",
+        "backup.zip",
+        "notes-old.txt",
+        "v1.2.tar.gz",
+        ".well-known",
+    ] {
+        assert!(!sites::withheld(fine), "{fine}");
+    }
     let r = get("files.example.org", "/a%20b%23.txt", "");
     assert!(r.contains("text/plain") && r.ends_with("hello file"), "{r}");
     let r = get("files.example.org", "/a%20b%23.txt", "\r\nRange: bytes=6-9");
@@ -1074,6 +1100,14 @@ fn hosted_sites_serve_only_what_they_should() {
     for bad in [
         "/.hidden",
         "/%2ehidden",
+        "/nice.txt",
+        "/index.html.bak",
+        "/index.bak.html",
+        "/index.html%2ebak",
+        "/INDEX.HTML.BAK",
+        "/a.txt~",
+        "/Page.OLD",
+        "/x.html.bak2",
         "/link.txt",
         "/../outside.txt",
         "/%2e%2e/%2e%2e/outside.txt",

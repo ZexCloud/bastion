@@ -2,7 +2,7 @@
 //! all of them on one loopback port, told apart by the `Host` header; rpxy in front does HTTPS.
 //!
 //! A folder with an `index.html` is a normal website; one without shows a plain list of its files,
-//! which is enough to hand something to a friend. Hidden files, and links that lead out of the
+//! which is enough to hand something to a friend. Hidden files, backup copies, and links that lead out of the
 //! folder, are never served.
 
 use crate::{
@@ -193,18 +193,66 @@ fn password_ok(headers: &HeaderMap, want: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Names that are never served or listed: hidden files, and the copies people and editors leave
+/// behind (`index.html.bak`, `index.bak.html`, `index.html~`), which nobody means to publish.
+pub fn withheld(name: &str) -> bool {
+    if name.starts_with('.') {
+        return name != ".well-known";
+    }
+    if name.ends_with('~') || (name.starts_with('#') && name.ends_with('#')) {
+        return true;
+    }
+    let lower = name.to_lowercase();
+    let mut ext = lower.split('.').skip(1).collect::<Vec<_>>();
+    // `.bak2`, `.old.1`
+    if ext.len() > 1
+        && ext
+            .last()
+            .is_some_and(|x| x.bytes().all(|b| b.is_ascii_digit()))
+    {
+        ext.pop();
+    }
+    let copy = |x: &str| {
+        let x = x.trim_end_matches(|c: char| c.is_ascii_digit());
+        ["bak", "backup", "old", "orig", "save"].contains(&x)
+    };
+    ext.iter().rev().take(2).any(|x| copy(x))
+        || ext
+            .last()
+            .is_some_and(|x| ["swp", "swo", "swn", "tmp", "rej"].contains(x))
+}
+
+/// Backup copies lying in the top of a site's folder, so the owner can be told they stay private.
+pub fn withheld_copies(folder: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .take(1000)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| !n.starts_with('.') && withheld(n))
+        .collect();
+    v.sort();
+    v
+}
+
 /// The file or folder a request path means, or `None` when it must not be served.
 fn locate(root: &Path, path: &str) -> Option<PathBuf> {
     let path = percent_decode_str(path).decode_utf8().ok()?;
     let mut p = root.to_path_buf();
     for seg in path.split('/').filter(|s| !s.is_empty()) {
-        if (seg.starts_with('.') && seg != ".well-known") || seg.contains(['\\', '\0']) {
+        if withheld(seg) || seg.contains(['\\', '\0']) {
             return None;
         }
         p.push(seg);
     }
     let real = p.canonicalize().ok()?;
-    real.starts_with(root).then_some(real)
+    // a link may have a harmless name and still lead to something withheld
+    let inside = real.strip_prefix(root).ok()?;
+    let fine = inside
+        .components()
+        .all(|c| c.as_os_str().to_str().is_some_and(|n| !withheld(n)));
+    fine.then_some(real)
 }
 
 const LINK: &AsciiSet = &NON_ALPHANUMERIC
@@ -219,7 +267,7 @@ fn listing(dir: &Path, top: bool) -> Response {
         .flatten()
         .flatten()
         .filter_map(|e| Some((!e.path().is_dir(), e.file_name().into_string().ok()?)))
-        .filter(|(_, n)| !n.starts_with('.'))
+        .filter(|(_, n)| !withheld(n))
         .collect();
     names.sort();
     let mut li = String::new();

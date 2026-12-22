@@ -219,6 +219,13 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 ),
                 bold(text()),
             )));
+            let kept = bastion_core::sites::withheld_copies(std::path::Path::new(&e.target));
+            if !kept.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    format!(" backup copies, not shown to visitors: {}", kept.join(", ")),
+                    dim(),
+                )));
+            }
         }
         match &plan.verdicts[i] {
             Verdict::Web { .. } if e.auto => {
