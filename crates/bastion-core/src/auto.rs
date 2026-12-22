@@ -162,7 +162,6 @@ pub fn provision(h: &Home, cfg: &Config) -> Changes {
     let hosts = wanted(cfg);
     let mut cache = load(h);
     cache.retain(|k, _| hosts.contains(k));
-    let v6 = crate::netinfo::global_ipv6(None).is_some();
     let mut all_found = true;
     for host in &hosts {
         let mut f = Found::default();
@@ -181,7 +180,7 @@ pub fn provision(h: &Home, cfg: &Config) -> Changes {
                         host: ddns_host,
                         account: a.name.clone(),
                         ipv4: true,
-                        ipv6: if v6 { V6Mode::Address } else { V6Mode::Off },
+                        ipv6: V6Mode::Auto,
                         iface: String::new(),
                         enabled: true,
                         wildcard: None,

@@ -393,6 +393,31 @@ fn forwards_are_kept_and_only_our_own_are_touched() {
     assert!(has());
     bastion_core::check::after(&h, &cfg, &fix).unwrap();
     assert!(net.lock().unwrap().aaaa.is_empty() && !has());
+
+    // ---- left to Bastion, with a router that cannot be asked about IPv6: nothing may stay
+    let mut st = router::load_state(&h);
+    st.external = "203.0.113.7".into();
+    st.v6 = router::V6::Manual;
+    std::fs::write(
+        h.run_dir().join("router.json"),
+        serde_json::to_string(&st).unwrap(),
+    )
+    .unwrap();
+    {
+        let mut n = net.lock().unwrap();
+        n.prefix = "2001:db8:7::/64".into();
+        n.aaaa = vec![(8, "2001:db8:7::7".into())];
+    }
+    cfg.ddns.entries[0].ipv6 = ddns::V6Mode::Auto;
+    let e = cfg.ddns.entries[0].clone();
+    let r = ddns::run_entry(&h, &cfg, &e, false, &mut ddns::State::new());
+    assert!(
+        r.ok && r.stray.is_empty() && r.v6_note.starts_with("not published"),
+        "{r:?}"
+    );
+    let n = net.lock().unwrap();
+    assert!(n.prefix.is_empty() && n.aaaa.is_empty());
+    drop(n);
     let _ = std::fs::remove_dir_all(&h.root);
 }
 

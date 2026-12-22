@@ -227,6 +227,53 @@ fn dynv6_update(token: &str, u: &Update) -> Result<String> {
     Ok(answers.join("; "))
 }
 
+impl Provider {
+    /// DuckDNS keeps an address until everything is cleared; the update that follows sets the rest.
+    pub(crate) fn forget_duck(&self, host: &str) -> Result<()> {
+        if let Self::Duckdns { token } = self {
+            duck_call(&format!(
+                "https://www.duckdns.org/update?domains={}&token={}&clear=true",
+                enc(&duck_domain(host)),
+                enc(token)
+            ))?;
+        }
+        Ok(())
+    }
+}
+
+/// The AAAA records of `host`, as (zone id, record id, address).
+pub(crate) fn cf_aaaa(token: &str, host: &str) -> Result<Vec<(String, String, String)>> {
+    let zone = cf_zone(token, host)?;
+    let v = cf_call(
+        token,
+        "GET",
+        &format!("/zones/{zone}/dns_records?type=AAAA&name={}", enc(host)),
+        None,
+    )?;
+    Ok(v["result"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some((
+                zone.clone(),
+                r["id"].as_str()?.to_string(),
+                r["content"].as_str()?.to_string(),
+            ))
+        })
+        .collect())
+}
+
+pub(crate) fn cf_delete(token: &str, zone: &str, id: &str) -> Result<()> {
+    cf_call(
+        token,
+        "DELETE",
+        &format!("/zones/{zone}/dns_records/{id}"),
+        None,
+    )
+    .map(|_| ())
+}
+
 pub(crate) fn dynv6_clear_prefix(token: &str, zone: &str) -> Result<()> {
     let base = std::env::var("BASTION_DYNV6_API").map_or_else(
         |_| "https://dynv6.com".to_string(),

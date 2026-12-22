@@ -8,6 +8,7 @@
 use crate::{
     acme::{self, CertEntry},
     config::Config,
+    ddns::V6Mode,
     dnsprov::Provider,
     paths::Home,
     ports::{self, Kind, Verdict},
@@ -52,6 +53,12 @@ pub enum Fix {
     ClearV6 {
         entry: String,
     },
+    /// let Bastion decide whether to publish IPv6
+    V6Auto {
+        entry: String,
+    },
+    /// stop all background processes but one
+    OneDaemon,
 }
 
 impl Fix {
@@ -67,6 +74,8 @@ impl Fix {
             Self::LocalTargets => "change them to 127.0.0.1".into(),
             Self::StartDaemon => "start the background process".into(),
             Self::RouterOn => "let Bastion open them on the router (UPnP)".into(),
+            Self::V6Auto { .. } => "let Bastion decide: IPv6 only when visitors can use it".into(),
+            Self::OneDaemon => "keep only one".into(),
             Self::ClearV6 { .. } => "remove the old IPv6 address".into(),
             Self::InstallService => "start Bastion at every boot (asks for sudo once)".into(),
         }
@@ -161,6 +170,22 @@ pub fn local_targets(h: &Home, cfg: &Config) -> Vec<(String, String)> {
     }
     v.retain(|(_, t)| split(t).is_some_and(|(host, _)| is_local(host)));
     v
+}
+
+/// Entries told to publish IPv6 although it is known that visitors cannot use it.
+fn blocked_v6<'a>(h: &Home, cfg: &'a Config) -> Vec<&'a crate::ddns::Entry> {
+    cfg.ddns
+        .entries
+        .iter()
+        .filter(|e| {
+            e.enabled
+                && matches!(e.ipv6, V6Mode::Address | V6Mode::Prefix)
+                && matches!(
+                    crate::router::v6_verdict(h, cfg, e),
+                    crate::router::V6Verdict::No(_)
+                )
+        })
+        .collect()
 }
 
 /// From what was last seen; asks nobody.
@@ -338,12 +363,12 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
 
     let seen = crate::ddns::load_state(h);
     for e in cfg.ddns.entries.iter().filter(|e| e.enabled) {
-        if e.ipv6 == crate::ddns::V6Mode::Off
+        if matches!(e.ipv6, V6Mode::Off | V6Mode::Auto)
             && let Some(s) = seen.get(&e.name).filter(|s| !s.stray.is_empty())
         {
             out.push(issue(
                 format!(
-                    "{} still has an IPv6 address ({}) although IPv6 is off here: browsers try it first, so the site is slow or fails for visitors if it does not work",
+                    "{} still has an IPv6 address ({}) although it should not: browsers try it first, so the site is slow or fails for visitors if it does not work",
                     e.host, s.stray
                 ),
                 Some(Fix::ClearV6 {
@@ -353,7 +378,53 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    for e in blocked_v6(h, cfg) {
+        out.push(issue(
+            format!(
+                "{} publishes an IPv6 address, but the router blocks visitors on IPv6. Browsers try IPv6 first, so the site is slow or does not open for them",
+                e.host
+            ),
+            Some(Fix::V6Auto {
+                entry: e.name.clone(),
+            }),
+        ));
+    }
+
     out.extend(router_issues(h, cfg));
+
+    let old: Vec<String> = crate::procs::windows(h)
+        .into_iter()
+        .filter(|w| w.outdated)
+        .map(|w| w.pid.to_string())
+        .collect();
+    if !old.is_empty() {
+        out.push(issue(
+            format!(
+                "still open from before an update: Bastion window with process number {}. Close it (and open it again if you need it)",
+                old.join(", ")
+            ),
+            None,
+        ));
+    }
+    let aside = crate::config::set_aside(h);
+    if std::fs::metadata(&aside)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|d| d.as_secs() < 86400))
+    {
+        out.push(issue(
+            format!(
+                "an older Bastion window wrote its outdated settings; yours were put back. What it wrote is in {} (delete that file to hide this)",
+                aside.display()
+            ),
+            None,
+        ));
+    }
+    if crate::daemon::all(h).len() > 1 {
+        out.push(issue(
+            "more than one background process is running; they get in each other's way",
+            Some(Fix::OneDaemon),
+        ));
+    }
 
     let listen_everywhere = |t: &str| local_target(t) != t.trim();
     let zeros = cfg.ports.iter().any(|e| listen_everywhere(&e.target))
@@ -412,18 +483,6 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
         }
     }
 
-    if cfg.girust.signup == "closed"
-        && matches!(Service::Girust.status(h), Status::Running(_))
-        && cfg
-            .girust
-            .instance()
-            .is_some_and(|i| !i.setup_needed && i.signup_open)
-    {
-        out.push(issue(
-            "git sign-up is open although Bastion says closed: the choice saved inside girust wins; change it on girust's admin page",
-            None,
-        ));
-    }
     out
 }
 
@@ -477,7 +536,15 @@ pub fn apply(cfg: &mut Config, fix: &Fix) -> Result<()> {
             }
         }
         Fix::RouterOn => cfg.router.auto = Some(true),
-        Fix::StartDaemon | Fix::InstallService | Fix::ClearV6 { .. } => {}
+        Fix::StartDaemon | Fix::InstallService | Fix::ClearV6 { .. } | Fix::OneDaemon => {}
+        Fix::V6Auto { entry } => {
+            cfg.ddns
+                .entries
+                .iter_mut()
+                .find(|e| &e.name == entry)
+                .context("that entry is gone")?
+                .ipv6 = V6Mode::Auto;
+        }
     }
     Ok(())
 }
@@ -491,6 +558,18 @@ pub fn after(h: &Home, cfg: &Config, fix: &Fix) -> Result<String> {
         Fix::StartDaemon => {
             crate::daemon::start(h)?;
             return Ok("background process started".into());
+        }
+        Fix::OneDaemon => {
+            crate::daemon::stop(h)?;
+            crate::daemon::start(h)?;
+            return Ok("one background process is running".into());
+        }
+        Fix::V6Auto { entry } => {
+            crate::ddns::run_due(h, cfg, true);
+            let st = crate::ddns::load_state(h);
+            let s = st.get(entry).cloned().unwrap_or_default();
+            anyhow::ensure!(s.ok, "{}", s.message);
+            return Ok(format!("done · IPv6 {}", s.v6_note));
         }
         Fix::ClearV6 { entry } => return crate::ddns::clear_v6(h, cfg, entry),
         Fix::RouterOn => {
@@ -608,9 +687,18 @@ pub fn doctor(h: &Home, cfg: &Config) -> (bool, Vec<String>) {
                 let st = crate::router::load_state(h);
                 let open = st.v6 == crate::router::V6::Open
                     || st.holes.iter().any(|x| x.port == port && !x.udp);
-                if !open {
+                if open {
+                    out.push("  ✓ the router lets visitors in over IPv6".into());
+                } else if matches!(
+                    st.v6,
+                    crate::router::V6::Manual | crate::router::V6::Upnp | crate::router::V6::Pcp
+                ) {
+                    fine = false;
+                    out.push("  ✗ it also has an IPv6 address, but the router blocks visitors on IPv6. Browsers try IPv6 first, so".into());
+                    out.push("    the site is slow or does not open for them: set IPv6 to auto (DDNS tab, e)".into());
+                } else {
                     out.push("  ! it also has an IPv6 address. Home routers normally block visitors on IPv6, and browsers try it".into());
-                    out.push("    first: if the site is slow or fails on mobile data, set IPv6 to off (DDNS tab, e)".into());
+                    out.push("    first: if the site is slow or fails on mobile data, set IPv6 to auto (DDNS tab, e)".into());
                 }
             }
             if !answers(&format!("127.0.0.1:{port}")) {

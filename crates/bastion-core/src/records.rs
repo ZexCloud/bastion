@@ -298,47 +298,61 @@ pub fn delete_zone(p: &Provider, id: u64) -> Result<()> {
     Ok(())
 }
 
-/// An IPv6 address a dynv6 zone still answers with for its own name.
+/// An IPv6 address a name still answers with, and how to take it away.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stray {
-    pub zone: Zone,
-    /// `None` = the zone's own prefix, otherwise the AAAA record's number
-    pub record: Option<u64>,
     pub data: String,
+    kind: Kind,
 }
 
-/// What makes `zone` answer over IPv6: its prefix and the AAAA records of the bare name.
-pub fn published_v6(p: &Provider, zone: &str) -> Result<Vec<Stray>> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Kind {
+    /// a dynv6 zone's own prefix
+    Prefix(String),
+    /// a dynv6 record (zone, record)
+    Record(u64, u64),
+    /// a Cloudflare record (zone, record)
+    Cloudflare(String, String),
+}
+
+/// What makes the bare name `host` answer over IPv6. Empty for providers that cannot be asked.
+pub fn published_v6(p: &Provider, host: &str) -> Result<Vec<Stray>> {
+    let stray = |data: String, kind| Stray { data, kind };
+    if let Provider::Cloudflare { token } = p {
+        return Ok(crate::dnsprov::cf_aaaa(token, host)?
+            .into_iter()
+            .map(|(z, id, ip)| stray(ip, Kind::Cloudflare(z, id)))
+            .collect());
+    }
+    if !supported(p) {
+        return Ok(vec![]);
+    }
     let Some(z) = zones(p)?
         .into_iter()
-        .find(|z| z.name.eq_ignore_ascii_case(zone))
+        .find(|z| z.name.eq_ignore_ascii_case(host))
     else {
         return Ok(vec![]);
     };
     let mut out = vec![];
     if !z.ipv6_prefix.is_empty() {
-        out.push(Stray {
-            zone: z.clone(),
-            record: None,
-            data: z.ipv6_prefix.clone(),
-        });
+        out.push(stray(z.ipv6_prefix, Kind::Prefix(z.name)));
     }
     for r in records(p, z.id)? {
         if r.typ == "AAAA" && matches!(r.name.as_str(), "" | "@") {
-            out.push(Stray {
-                zone: z.clone(),
-                record: Some(r.id),
-                data: r.data,
-            });
+            out.push(stray(r.data, Kind::Record(z.id, r.id)));
         }
     }
     Ok(out)
 }
 
 pub fn remove_stray(p: &Provider, s: &Stray) -> Result<()> {
-    match s.record {
-        Some(id) => delete(p, s.zone.id, id),
+    match (&s.kind, p) {
+        (Kind::Record(zone, id), _) => delete(p, *zone, *id),
         // the API ignores an emptied prefix; only the update address takes it away
-        None => crate::dnsprov::dynv6_clear_prefix(token(p)?, &s.zone.name),
+        (Kind::Prefix(zone), _) => crate::dnsprov::dynv6_clear_prefix(token(p)?, zone),
+        (Kind::Cloudflare(zone, id), Provider::Cloudflare { token }) => {
+            crate::dnsprov::cf_delete(token, zone, id)
+        }
+        _ => bail!("that record belongs to another account"),
     }
 }

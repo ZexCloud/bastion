@@ -61,7 +61,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     );
 
     let cols = Layout::horizontal([Constraint::Length(30), Constraint::Min(30)]).split(rows[1]);
-    let right = Layout::vertical([Constraint::Min(4), Constraint::Length(6)]).split(cols[1]);
+    let right = Layout::vertical([Constraint::Min(4), Constraint::Length(7)]).split(cols[1]);
     // --- accounts
     let items: Vec<ListItem> = app
         .cfg
@@ -120,6 +120,11 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             match e.ipv6 {
                 V6Mode::Address => what.push("IPv6".into()),
                 V6Mode::Prefix => what.push("IPv6 prefix".into()),
+                // shown when it is really published
+                V6Mode::Auto if state.get(&e.name).is_some_and(|s| !s.ipv6.is_empty()) => {
+                    what.push("IPv6".into())
+                }
+                V6Mode::Auto => {}
                 V6Mode::Off => {}
             }
             let (res, c) = match state.get(&e.name) {
@@ -228,6 +233,12 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                             Style::default().fg(text()),
                         ),
                     ]));
+                    if e.ipv6 == V6Mode::Auto && !s.v6_note.is_empty() {
+                        l.push(Line::from(vec![
+                            Span::styled(" IPv6    ", dim()),
+                            Span::styled(s.v6_note.clone(), Style::default().fg(text())),
+                        ]));
+                    }
                     l.push(Line::from(vec![
                         Span::styled(" answer  ", dim()),
                         Span::styled(
@@ -454,8 +465,8 @@ fn open_entry(app: &mut App, idx: Option<usize>) {
                 Field::choice(
                     "IPv6",
                     &V6Mode::ALL,
-                    e.as_ref().map_or("off", |e| e.ipv6.as_str()),
-                    "off · address · prefix (only the /64; provider adds host part)",
+                    e.as_ref().map_or("auto", |e| e.ipv6.as_str()),
+                    "auto = only when visitors can use it · address = always · prefix = only the /64",
                 ),
                 Field::text(
                     "Interface",

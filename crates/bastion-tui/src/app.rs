@@ -579,10 +579,17 @@ impl App {
                     true,
                 ),
                 Job::Update(Some(u)) => {
+                    let others = bastion_core::procs::windows(&self.home).len();
                     self.modal = Modal::Confirm(
                         format!(
-                            "Update Bastion {} → {}? It is checked against SHA256SUMS first; services keep running.",
-                            u.current, u.tag
+                            "Update Bastion {} → {}? It is checked against SHA256SUMS first; services keep running.{}",
+                            u.current,
+                            u.tag,
+                            if others > 0 {
+                                format!(" {others} more open here: close them first.")
+                            } else {
+                                String::new()
+                            }
                         ),
                         Action::SelfUpdate(u),
                     )

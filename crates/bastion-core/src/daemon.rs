@@ -30,11 +30,29 @@ pub fn status(h: &Home) -> Option<u32> {
     (!zombie && String::from_utf8_lossy(&cmd).contains("daemon\0run")).then_some(pid)
 }
 
+/// Every background process on this folder.
+pub fn all(h: &Home) -> Vec<u32> {
+    let mut v = crate::procs::daemons(h);
+    v.extend(status(h).filter(|p| !v.contains(p)));
+    v
+}
+
 pub fn start(h: &Home) -> Result<u32> {
-    if let Some(p) = status(h) {
+    // one that is up to date is fine; what an update left running is replaced
+    if let Some(p) = crate::procs::current_daemon(h) {
         return Ok(p);
     }
+    stop(h)?;
     h.ensure()?;
+    // when there is a service, let systemd run it (that takes root)
+    if uid() == 0 && system_unit(h) && systemctl(false, &["restart", UNIT_NAME]).is_ok() {
+        for _ in 0..20 {
+            if let Some(p) = status(h) {
+                return Ok(p);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
     let exe = own_exe()?;
     let log = std::fs::OpenOptions::new()
         .create(true)
@@ -71,16 +89,24 @@ pub fn stop(h: &Home) -> Result<()> {
         sys::signal::{Signal, kill},
         unistd::Pid,
     };
-    if let Some(pid) = status(h) {
-        kill(Pid::from_raw(pid as i32), Signal::SIGTERM)?;
-        for _ in 0..30 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            if status(h).is_none() {
-                break;
-            }
+    let me = std::process::id();
+    let mut err = None;
+    let mut waiting = vec![];
+    for pid in all(h).into_iter().filter(|p| *p != me) {
+        match kill(Pid::from_raw(pid as i32), Signal::SIGTERM) {
+            Ok(()) => waiting.push(pid),
+            Err(nix::errno::Errno::ESRCH) => {}
+            Err(e) => err = Some(anyhow::anyhow!("process {pid}: {e}")),
         }
     }
-    Ok(())
+    for _ in 0..30 {
+        let left = all(h);
+        if !waiting.iter().any(|p| left.contains(p)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    err.map_or(Ok(()), Err)
 }
 
 pub fn tail_log(h: &Home, n: usize) -> Vec<String> {
@@ -120,6 +146,26 @@ pub fn tick(h: &Home) {
     }
     match Config::load(h) {
         Ok(cfg) => {
+            // first the router: what dynamic DNS publishes depends on it
+            if crate::router::due(h, &cfg) {
+                let before = crate::router::load_state(h);
+                match crate::router::sync(h) {
+                    // only news
+                    Ok(s) if s.rows != before.rows || s.message != before.message => {
+                        for r in &s.rows {
+                            println!("{} router {} ({}): {}", stamp(), r.key, r.name, r.text);
+                        }
+                        if !s.message.is_empty() {
+                            println!("{} router: {}", stamp(), s.message);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => println!("{} router: {e:#}", stamp()),
+                }
+            }
+            if crate::router::look_due(h, &cfg) {
+                let _ = crate::router::look(h);
+            }
             let mut state = crate::ddns::load_state(h);
             for e in cfg.ddns.entries.iter().filter(|e| e.enabled) {
                 let due = state.get(&e.name).is_none_or(|s| {
@@ -143,22 +189,6 @@ pub fn tick(h: &Home) {
                             s.message
                         );
                     }
-                }
-            }
-            if crate::router::due(h, &cfg) {
-                let before = crate::router::load_state(h);
-                match crate::router::sync(h) {
-                    // only news
-                    Ok(s) if s.rows != before.rows || s.message != before.message => {
-                        for r in &s.rows {
-                            println!("{} router {} ({}): {}", stamp(), r.key, r.name, r.text);
-                        }
-                        if !s.message.is_empty() {
-                            println!("{} router: {}", stamp(), s.message);
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(e) => println!("{} router: {e:#}", stamp()),
                 }
             }
             let mut issued = false;
@@ -234,6 +264,38 @@ fn close_expired(h: &Home, over: &mut Option<Vec<String>>) {
 /// Blocks forever. Re-reads bastion.toml every round so dashboard changes apply at once.
 pub fn run(h: &Home) -> Result<()> {
     h.ensure()?;
+    // one at a time: two would both renew certificates and fight over the sites' port
+    let lock = std::fs::File::create(h.run_dir().join("daemon.lock"))?;
+    let mut tries = 0;
+    while lock.try_lock().is_err() {
+        tries += 1;
+        if tries > 20 {
+            println!(
+                "{} another background process is already at work{}; this one (pid {}) stops",
+                stamp(),
+                status(h).map_or(String::new(), |p| format!(" (pid {p})")),
+                std::process::id()
+            );
+            // not a failure, or systemd would try again and again
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    // older versions do not know the lock
+    let others = crate::procs::daemons(h);
+    if !others.is_empty() {
+        println!(
+            "{} stopping older background processes: {others:?}",
+            stamp()
+        );
+        if let Err(e) = stop(h) {
+            println!("{} {e:#}", stamp());
+        }
+    }
+    if let Err(e) = Config::upgrade(h) {
+        println!("{} settings: {e:#}", stamp());
+    }
+    tidy_units(h);
     // own pidfile, so this also works when systemd (not `start`) launched us
     std::fs::write(pid_path(h), std::process::id().to_string())?;
     println!("{} daemon started (pid {})", stamp(), std::process::id());
@@ -247,15 +309,15 @@ pub fn run(h: &Home) -> Result<()> {
     {
         println!("{} rpxy: {e:#}", stamp());
     }
-    let mut lost = after_boot(h);
-    let mut tries = 0;
+    note_boot(h);
+    let mut rounds = 0;
     let mut over: Option<Vec<String>> = None;
     loop {
-        // some need a moment, e.g. until the network is there
-        if let Some(l) = lost.take() {
-            tries += 1;
-            let left = bring_back(h, l);
-            lost = (tries < 5 && (tries == 1 || !left.is_empty())).then_some(left);
+        // After a reboot, or when stopping another copy took them along. Some need a moment, e.g.
+        // until the network is there.
+        if rounds < 5 {
+            rounds += 1;
+            bring_back(h);
         }
         tick(h);
         close_expired(h, &mut over);
@@ -265,24 +327,27 @@ pub fn run(h: &Home) -> Result<()> {
 
 pub const UNIT_NAME: &str = "bastion.service";
 
+/// systemd expands % and splits at spaces.
+fn unit_arg(p: &std::path::Path) -> String {
+    let s = p.display().to_string().replace('%', "%%");
+    if s.contains(char::is_whitespace) {
+        format!("\"{s}\"")
+    } else {
+        s
+    }
+}
+
 /// The systemd unit text for running the background process. `system` = the uid it runs as in a
 /// unit for the whole machine; `None` = a unit of the user's own.
 pub fn unit_text(h: &Home, exe: &std::path::Path, system: Option<u32>) -> String {
-    // systemd expands % and splits at spaces
-    let arg = |p: &std::path::Path| {
-        let s = p.display().to_string().replace('%', "%%");
-        if s.contains(char::is_whitespace) {
-            format!("\"{s}\"")
-        } else {
-            s
-        }
-    };
     let log = log_path(h).display().to_string().replace('%', "%%");
+    // Not network-online.target: on some machines waiting for that takes minutes. Everything here
+    // tries again by itself until the network is there.
     format!(
-        "[Unit]\nDescription=Bastion background process (sites, dynamic DNS, certificate renewal)\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\n{}ExecStart={} --home {} daemon run\nRestart=on-failure\nRestartSec=10\n# the proxies it starts are meant to outlive it\nKillMode=process\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy={}\n",
+        "[Unit]\nDescription=Bastion background process (sites, dynamic DNS, certificate renewal)\nAfter=network.target\n\n[Service]\n{}ExecStart={} --home {} daemon run\nRestart=on-failure\nRestartSec=10\n# the proxies it starts are meant to outlive it\nKillMode=process\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy={}\n",
         system.map_or(String::new(), |u| format!("User={u}\n")),
-        arg(exe),
-        arg(&h.root),
+        unit_arg(exe),
+        unit_arg(&h.root),
         if system.is_some() {
             "multi-user.target"
         } else {
@@ -304,6 +369,9 @@ fn systemctl(user: bool, args: &[&str]) -> Result<()> {
     let mut c = std::process::Command::new("systemctl");
     if user {
         c.arg("--user");
+        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+            c.env("XDG_RUNTIME_DIR", format!("/run/user/{}", uid()));
+        }
     }
     let o = c
         .args(args)
@@ -353,6 +421,11 @@ pub fn install_unit(h: &Home, system: bool, how: Priv) -> Result<String> {
         chown(&log, Some(owner.uid()), Some(owner.gid()))?;
     }
     if !system {
+        if system_unit(h) {
+            return Ok(
+                "nothing to do: the service for the whole machine already starts it at boot".into(),
+            );
+        }
         let dir = PathBuf::from(std::env::var("HOME").context("HOME is not set")?)
             .join(".config/systemd/user");
         std::fs::create_dir_all(&dir)
@@ -371,10 +444,8 @@ pub fn install_unit(h: &Home, system: bool, how: Priv) -> Result<String> {
         .into_iter()
         .filter(|s| matches!(s.status(h), Status::Running(_)))
         .collect();
-    if me != 0 {
-        // the user's own unit would be a second one
-        let _ = systemctl(true, &["disable", "--now", UNIT_NAME]);
-    }
+    // it would start a second one
+    remove_user_unit(h);
     stop(h)?;
     let args: Vec<std::ffi::OsString> = vec![
         "sh".into(),
@@ -406,7 +477,8 @@ pub fn install_unit(h: &Home, system: bool, how: Priv) -> Result<String> {
             tail_log(h, 3).join(" · ")
         );
     }
-    // an older user unit took the proxies it had started down with it
+    // an older user unit may take the proxies it had started down with it
+    std::thread::sleep(std::time::Duration::from_millis(500));
     if me == owner.uid()
         && let Ok(cfg) = Config::load(h)
     {
@@ -456,43 +528,93 @@ pub fn unit_enabled() -> bool {
     enabled("--system") || linger() && enabled("--user")
 }
 
-/// What ran before a reboot and is still to be brought back. `None` = no reboot since last time.
-fn after_boot(h: &Home) -> Option<Vec<Service>> {
-    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+/// Older versions left pidfiles of services that were stopped on purpose. Forget those the first
+/// time; from then on such a file means "should be running".
+fn note_boot(h: &Home) {
     let note = h.run_dir().join("boot-id");
-    let before = std::fs::read_to_string(&note).ok();
-    let _ = std::fs::write(&note, &id);
-    let lost = Service::ALL.into_iter().filter(|s| s.lost(h));
-    match before {
-        Some(b) if b != id => Some(lost.collect()),
-        Some(_) => None,
-        // first run of a version that keeps this note: older ones left pidfiles of services that
-        // were stopped on purpose
-        None => {
-            lost.for_each(|s| s.forget(h));
-            None
+    if !note.exists() {
+        Service::ALL
+            .into_iter()
+            .filter(|s| s.lost(h))
+            .for_each(|s| s.forget(h));
+    }
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let _ = std::fs::write(note, id);
+}
+
+/// Start again what was running and is not any more.
+fn bring_back(h: &Home) {
+    let Ok(cfg) = Config::load(h) else { return };
+    for p in crate::ports::resume(h, &cfg) {
+        println!("{} starting again: {p}", stamp());
+    }
+    for s in Service::ALL.into_iter().filter(|s| s.lost(h)) {
+        match s.start(h, &cfg) {
+            Ok(_) => println!("{} {} started again", stamp(), s.id()),
+            Err(e) => println!("{} starting {} again: {e:#}", stamp(), s.id()),
         }
     }
 }
 
-/// Start what is in `lost` again and return what is still down.
-fn bring_back(h: &Home, lost: Vec<Service>) -> Vec<Service> {
-    let Ok(cfg) = Config::load(h) else {
-        return lost;
-    };
-    for p in crate::ports::resume(h, &cfg) {
-        println!("{} after the reboot: {p}", stamp());
+/// Is this a unit Bastion wrote for this folder?
+fn is_ours(h: &Home, unit: &std::path::Path) -> bool {
+    std::fs::read_to_string(unit).is_ok_and(|t| {
+        t.contains("Description=Bastion background process")
+            && t.contains(&format!("--home {} ", unit_arg(&h.root)))
+    })
+}
+
+/// Is the service for the whole machine installed and switched on, for this folder?
+fn system_unit(h: &Home) -> bool {
+    let d = unit_dir();
+    is_ours(h, &d.join(UNIT_NAME)) && d.join("multi-user.target.wants").join(UNIT_NAME).exists()
+}
+
+/// The owner's own unit for this folder, if there is one.
+fn user_unit(h: &Home) -> Option<PathBuf> {
+    let owner = crate::procs::owner(h)?;
+    let home = std::env::var_os("HOME")
+        .filter(|_| owner == uid())
+        .map(PathBuf::from)
+        .or_else(|| crate::procs::home_dir(owner))?;
+    let p = home.join(".config/systemd/user").join(UNIT_NAME);
+    is_ours(h, &p).then_some(p)
+}
+
+/// Take away the owner's own unit without stopping what it runs. Works without a login session,
+/// where `systemctl --user` does not.
+fn remove_user_unit(h: &Home) -> bool {
+    let Some(p) = user_unit(h) else { return false };
+    if let Some(d) = p.parent() {
+        let _ = std::fs::remove_file(d.join("default.target.wants").join(UNIT_NAME));
     }
-    lost.into_iter()
-        .filter(|s| match s.start(h, &cfg) {
-            Ok(_) => {
-                println!("{} after the reboot: {} started", stamp(), s.id());
-                false
-            }
-            Err(e) => {
-                println!("{} after the reboot: {}: {e:#}", stamp(), s.id());
-                true
-            }
-        })
-        .collect()
+    let gone = std::fs::remove_file(&p).is_ok();
+    let _ = systemctl(true, &["daemon-reload"]);
+    gone
+}
+
+/// Two units start two background processes, and an old one may hold up the boot.
+fn tidy_units(h: &Home) {
+    if !system_unit(h) {
+        return;
+    }
+    if remove_user_unit(h) {
+        println!(
+            "{} removed the older user service: the one for the whole machine is enough",
+            stamp()
+        );
+    }
+    // the file is root's
+    if uid() == 0
+        && let (Some(owner), Ok(exe)) = (crate::procs::owner(h), own_exe())
+    {
+        let p = unit_dir().join(UNIT_NAME);
+        let new = unit_text(h, &exe, Some(owner));
+        if std::fs::read_to_string(&p).is_ok_and(|old| old != new)
+            && std::fs::write(&p, new).is_ok()
+        {
+            let _ = systemctl(false, &["daemon-reload"]);
+            println!("{} renewed the service file", stamp());
+        }
+    }
 }

@@ -15,23 +15,27 @@ use std::collections::BTreeMap;
 pub enum V6Mode {
     #[default]
     Off,
-    /// publish this machine's own IPv6 address (AAAA)
+    /// publish it only when visitors can get in over IPv6 (see `router::v6_verdict`)
+    Auto,
+    /// publish this machine's own IPv6 address (AAAA), whatever the router does
     Address,
     /// publish only the /64 prefix and let the provider add the host part (dynv6 host IDs)
     Prefix,
 }
 
 impl V6Mode {
-    pub const ALL: [&'static str; 3] = ["off", "address", "prefix"];
+    pub const ALL: [&'static str; 4] = ["auto", "off", "address", "prefix"];
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
+            Self::Auto => "auto",
             Self::Address => "address",
             Self::Prefix => "prefix",
         }
     }
     pub fn parse(s: &str) -> Self {
         match s {
+            "auto" => Self::Auto,
             "address" => Self::Address,
             "prefix" => Self::Prefix,
             _ => Self::Off,
@@ -263,6 +267,9 @@ pub struct EntryState {
     /// IPv6 addresses the provider still publishes although IPv6 is off here
     #[serde(default)]
     pub stray: String,
+    /// IPv6 on auto: whether it is published and why
+    #[serde(default)]
+    pub v6_note: String,
 }
 
 pub type State = BTreeMap<String, EntryState>;
@@ -328,15 +335,42 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                 u.ipv4 = Some(ip);
             }
         }
-        if e.ipv6 != V6Mode::Off {
-            let iface = (!e.iface.is_empty()).then_some(e.iface.as_str());
+        let iface = (!e.iface.is_empty()).then_some(e.iface.as_str());
+        let mut mode = e.ipv6;
+        // Bastion decided against IPv6: then nothing may be left of it at the provider
+        let mut banned = false;
+        if mode == V6Mode::Auto {
+            use crate::router::V6Verdict;
+            let had = !prev.ipv6.is_empty();
+            let (publish, why) = match crate::router::v6_verdict(h, cfg, e) {
+                V6Verdict::Yes(why) => (true, why),
+                V6Verdict::No(why) => {
+                    banned = true;
+                    (false, why)
+                }
+                // nothing known yet: leave it as it is
+                V6Verdict::Unknown => (had, "the router has not been asked yet".into()),
+            };
+            let here = netinfo::global_ipv6(iface).is_some();
+            mode = if publish && here {
+                V6Mode::Address
+            } else {
+                V6Mode::Off
+            };
+            next.v6_note = match (publish, here) {
+                (true, true) => format!("published: {why}"),
+                (true, false) => "not published: this machine has no public IPv6 address".into(),
+                (false, _) => format!("not published: {why}"),
+            };
+        }
+        if mode != V6Mode::Off {
             let Some((ip, plen, _)) = netinfo::global_ipv6(iface) else {
                 bail!(
                     "no public IPv6 address found (interface: {})",
                     iface.unwrap_or("any")
                 );
             };
-            match e.ipv6 {
+            match mode {
                 V6Mode::Address => {
                     next.ipv6 = ip.to_string();
                     u.ipv6 = Some(ip.to_string());
@@ -348,7 +382,7 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                     next.prefix = netinfo::network_of(ip, plen);
                     u.ipv6_prefix = Some(next.prefix.clone());
                 }
-                V6Mode::Off => {}
+                V6Mode::Off | V6Mode::Auto => {}
             }
         }
         {
@@ -388,6 +422,10 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
         if !send && !look {
             return Ok(None);
         }
+        if mode == V6Mode::Off && !prev.ipv6.is_empty() {
+            // DuckDNS cannot forget only one of the two
+            acct.kind.forget_duck(&e.host)?;
+        }
         next.message = if send {
             acct.kind.update(&u)?
         } else {
@@ -396,10 +434,10 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
         next.ok = true;
         next.names_at = prev.names_at;
         next.stray = prev.stray.clone();
-        if look && e.ipv6 == V6Mode::Off && matches!(acct.kind, Provider::Dynv6 { .. }) {
+        if look && mode == V6Mode::Off {
             // just switched off, or asked for by hand; otherwise only look
-            let remove = force || !prev.ipv6.is_empty() || !prev.prefix.is_empty();
-            match drop_v6(e, &acct.kind, &prev, remove, false) {
+            let remove = force || banned || !prev.ipv6.is_empty() || !prev.prefix.is_empty();
+            match drop_v6(e, &acct.kind, &prev, remove, banned) {
                 Ok((gone, left)) => {
                     next.stray = left.join(", ");
                     if !gone.is_empty() {
@@ -412,6 +450,9 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                     }
                 }
                 Err(err) if remove => {
+                    // so that it is tried again next time
+                    next.ipv6 = prev.ipv6.clone();
+                    next.prefix = prev.prefix.clone();
                     next.message = format!(
                         "{} · could not check for an old IPv6 address: {err:#}",
                         next.message
@@ -419,7 +460,7 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                 }
                 Err(_) => {}
             }
-        } else if e.ipv6 != V6Mode::Off {
+        } else if mode != V6Mode::Off {
             next.stray.clear();
         }
         if look {
@@ -461,6 +502,7 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                 sent: prev.sent.clone(),
                 names_at: prev.names_at,
                 stray: prev.stray.clone(),
+                v6_note: prev.v6_note.clone(),
             };
             state.insert(e.name.clone(), s.clone());
             save_state(h, state);

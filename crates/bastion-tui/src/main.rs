@@ -192,6 +192,9 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let home = Home::discover(cli.home.as_deref());
     home.ensure()?;
+    if let Err(e) = Config::upgrade(&home) {
+        eprintln!("settings: {e:#}");
+    }
     let mut cfg = Config::load(&home)?;
     match cli.cmd {
         None => run_tui(home, cfg),
@@ -408,6 +411,12 @@ fn main() -> Result<()> {
                     "Bastion's folder needs root and sudo is not installed: run this as root"
                 ),
             };
+            for w in bastion_core::procs::windows(&home) {
+                println!(
+                    "note: a Bastion window is still open (process {}): close it, it keeps running the old version",
+                    w.pid
+                );
+            }
             println!("{}", bastion_core::selfupdate::apply(&home, &u, how)?);
             Ok(())
         }
@@ -570,7 +579,11 @@ fn main() -> Result<()> {
                         e.name,
                         e.host,
                         if s.ok { "ok    " } else { "FAILED" },
-                        s.message
+                        if s.v6_note.is_empty() {
+                            s.message.clone()
+                        } else {
+                            format!("{} · IPv6 {}", s.message, s.v6_note)
+                        }
                     ),
                     None => println!("{:<14} {:<28} not run yet", e.name, e.host),
                 }

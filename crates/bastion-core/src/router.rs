@@ -179,6 +179,8 @@ pub struct State {
     /// unix seconds of the last look, 0 = never
     pub checked: u64,
     pub found: bool,
+    /// this machine has its own address on the internet: there is no router in front
+    pub direct: bool,
     /// why there is no router to talk to, or what else went wrong
     pub message: String,
     pub model: String,
@@ -1008,6 +1010,16 @@ fn run(h: &Home, change: bool) -> Result<State> {
     let r = talk(&cfg, &mut st, &all, change, on);
     if let Err(e) = r {
         st.message = format!("{e:#}");
+        // no UPnP, but the router may still do PCP
+        if !st.found
+            && !st.direct
+            && st.v6 == V6::Unknown
+            && lan().is_some()
+            && let Some((ip, ..)) = netinfo::global_ipv6(None)
+        {
+            st.v6 = v6_way(None, ip);
+            st.v6_at = now();
+        }
         if !st.found {
             st.rows = all
                 .iter()
@@ -1028,7 +1040,8 @@ fn talk(cfg: &Config, st: &mut State, all: &[Want], change: bool, on: bool) -> R
     st.found = false;
     let (gw, me) = lan().context("this machine has no IPv4 router")?;
     st.lan = me.to_string();
-    if test_url().is_none() && !me.is_private() && !is_shared(me) {
+    st.direct = test_url().is_none() && !me.is_private() && !is_shared(me);
+    if st.direct {
         st.rows.clear();
         bail!("this machine is directly on the internet ({me}); there is no router to set up");
     }
@@ -1074,18 +1087,87 @@ fn talk(cfg: &Config, st: &mut State, all: &[Want], change: bool, on: bool) -> R
         })
         .collect();
     match v6_target(cfg).or_else(|| netinfo::global_ipv6(None).map(|x| x.0)) {
-        None => st.v6 = V6::Unknown,
-        Some(ip) => {
-            if st.v6 == V6::Unknown || now().saturating_sub(st.v6_at) >= HOUR {
-                st.v6 = v6_way(Some(&igd), ip);
-                st.v6_at = now();
-            }
+        // no address right now, e.g. just after booting: what was found out still holds
+        None => {}
+        Some(ip) if st.v6 == V6::Unknown || now().saturating_sub(st.v6_at) >= HOUR => {
+            st.v6 = v6_way(Some(&igd), ip);
+            st.v6_at = now();
         }
+        Some(_) => {}
     }
     if change && let Err(e) = holes(Some(&igd), cfg, st, keep) {
         problem.get_or_insert(e);
     }
     problem.map_or(Ok(()), Err)
+}
+
+/// Should an entry whose IPv6 is on "auto" publish it?
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum V6Verdict {
+    Yes(String),
+    No(String),
+    Unknown,
+}
+
+pub fn v6_verdict(h: &Home, cfg: &Config, e: &crate::ddns::Entry) -> V6Verdict {
+    let ports: Vec<u16> = wanted(h, cfg)
+        .iter()
+        .filter(|w| w.on && !w.udp)
+        .map(|w| w.port)
+        .collect();
+    judge_v6(e.ipv4, &load_state(h), &ports)
+}
+
+/// Browsers try IPv6 first, so an address nobody can reach is worse than none.
+pub fn judge_v6(ipv4: bool, st: &State, ports: &[u16]) -> V6Verdict {
+    if !ipv4 {
+        return V6Verdict::Yes("this name has no IPv4 address, so it is the only way in".into());
+    }
+    if st.direct {
+        return V6Verdict::Yes("this machine is directly on the internet".into());
+    }
+    // behind CG-NAT or a second router IPv4 visitors cannot get in anyway
+    if st
+        .external
+        .parse::<Ipv4Addr>()
+        .is_ok_and(|i| is_shared(i) || i.is_private())
+    {
+        return V6Verdict::Yes(
+            "visitors cannot get in over IPv4 here, so it is the only chance".into(),
+        );
+    }
+    match st.v6 {
+        V6::Unknown => V6Verdict::Unknown,
+        V6::Open => V6Verdict::Yes("the router lets visitors in over IPv6".into()),
+        V6::Manual => V6Verdict::No(
+            "the router blocks visitors on IPv6 and cannot be asked to let them in, so IPv4 is used"
+                .into(),
+        ),
+        V6::Upnp | V6::Pcp => {
+            let open = |p: &u16| st.holes.iter().any(|x| x.port == *p && !x.udp);
+            if !ports.is_empty() && ports.iter().all(open) {
+                V6Verdict::Yes("the router opened its IPv6 firewall for it".into())
+            } else {
+                V6Verdict::No(
+                    "the router's IPv6 firewall is closed; Bastion can open it (Ports tab, u, a)"
+                        .into(),
+                )
+            }
+        }
+    }
+}
+
+/// Time to find out how the router treats IPv6, for entries that leave it to Bastion?
+pub fn look_due(h: &Home, cfg: &Config) -> bool {
+    let st = load_state(h);
+    let wait = if st.found || st.direct { HOUR } else { EVERY };
+    !cfg.router.on()
+        && cfg
+            .ddns
+            .entries
+            .iter()
+            .any(|e| e.enabled && e.ipv6 == V6Mode::Auto)
+        && now().saturating_sub(st.checked) >= wait
 }
 
 /// Is it time for [`sync`]? Asks nobody.

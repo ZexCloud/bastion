@@ -1486,3 +1486,92 @@ fn sites_with_https_may_share_a_connection() {
     c.shared_connections = false;
     assert!(!on(&c));
 }
+
+#[test]
+fn an_older_program_cannot_bring_old_settings_back() {
+    use bastion_core::{config, ddns::V6Mode};
+    let h = Home {
+        root: std::env::temp_dir().join(format!("bastion-guard-{}", std::process::id())),
+    };
+    let _ = std::fs::remove_dir_all(&h.root);
+    h.ensure().unwrap();
+    // as 0.16 and older wrote it: no format number, and an IPv6 mode Bastion had picked itself
+    let old = "[ddns]\ninterval_secs=300\nip_lookup_url='http://127.0.0.1:1'\n\
+               [[ddns.entries]]\nname='home'\nhost='example.org'\naccount='d'\nipv4=true\nipv6='address'\n\
+               [[ddns.entries]]\nname='six'\nhost='six.example.org'\naccount='d'\nipv4=false\nipv6='address'\n";
+    std::fs::write(h.config_file(), old).unwrap();
+    Config::upgrade(&h).unwrap();
+    let c = Config::load(&h).unwrap();
+    assert_eq!(c.version, config::FORMAT);
+    assert_eq!(c.ddns.entries[0].ipv6, V6Mode::Auto);
+    assert_eq!(c.ddns.entries[1].ipv6, V6Mode::Address, "its only address");
+    let mut c = c;
+    c.proxy.listen_port = 8080;
+    c.save(&h).unwrap();
+
+    // a window from before the update saves its old copy
+    std::fs::write(h.config_file(), old).unwrap();
+    let now = Config::load(&h).unwrap();
+    assert_eq!(now.ddns.entries[0].ipv6, V6Mode::Auto);
+    assert_eq!(now.proxy.listen_port, 8080);
+    assert!(
+        std::fs::read_to_string(h.config_file())
+            .unwrap()
+            .contains("8080")
+    );
+    assert_eq!(std::fs::read_to_string(config::set_aside(&h)).unwrap(), old);
+    let log = || std::fs::read_to_string(config::log_path(&h)).unwrap();
+    assert!(
+        log().contains("undone") && log().contains("ddns.entries.home.ipv6: auto -> address"),
+        "{}",
+        log()
+    );
+
+    // an edit by hand is accepted, and noted
+    let text = std::fs::read_to_string(h.config_file()).unwrap();
+    std::fs::write(h.config_file(), text.replace("\"auto\"", "\"off\"")).unwrap();
+    assert_eq!(Config::load(&h).unwrap().ddns.entries[0].ipv6, V6Mode::Off);
+    assert!(
+        log().contains("ddns.entries.home.ipv6: auto -> off"),
+        "{}",
+        log()
+    );
+
+    // settings of a newer program are left alone
+    let text = std::fs::read_to_string(h.config_file()).unwrap();
+    std::fs::write(h.config_file(), text.replace("version = 1", "version = 99")).unwrap();
+    assert!(now.save(&h).is_err());
+    let _ = std::fs::remove_dir_all(&h.root);
+}
+
+#[test]
+fn ipv6_is_published_only_when_it_can_work() {
+    use bastion_core::router::{Hole, State, V6, V6Verdict, judge_v6};
+    let mut st = State {
+        external: "203.0.113.7".into(),
+        ..Default::default()
+    };
+    let yes = |v4, st: &State| matches!(judge_v6(v4, st, &[80, 443]), V6Verdict::Yes(_));
+    assert_eq!(judge_v6(true, &st, &[443]), V6Verdict::Unknown);
+    st.v6 = V6::Manual;
+    assert!(matches!(judge_v6(true, &st, &[443]), V6Verdict::No(_)));
+    assert!(yes(false, &st), "no IPv4 at all");
+    st.external = "100.70.0.1".into();
+    assert!(yes(true, &st), "CG-NAT");
+    st.external = "203.0.113.7".into();
+    st.v6 = V6::Pcp;
+    let hole = |port| Hole {
+        port,
+        ..Default::default()
+    };
+    st.holes = vec![hole(443)];
+    assert!(!yes(true, &st), "80 is still closed");
+    st.holes.push(hole(80));
+    assert!(yes(true, &st));
+    st.holes.clear();
+    st.v6 = V6::Open;
+    assert!(yes(true, &st));
+    st.v6 = V6::Manual;
+    st.direct = true;
+    assert!(yes(true, &st), "no router in front");
+}

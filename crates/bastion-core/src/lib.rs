@@ -22,6 +22,7 @@ pub mod nameserver;
 pub mod netinfo;
 pub mod paths;
 pub mod ports;
+pub mod procs;
 pub mod proxy;
 pub mod records;
 pub mod router;

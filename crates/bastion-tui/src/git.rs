@@ -72,7 +72,12 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         "sign-up",
         format!(
             "{}{}",
-            g.signup,
+            // girust's admin page may have changed it since
+            match &app.git_inst {
+                Some(i) if i.signup_open => "open",
+                Some(_) => "closed",
+                None => &g.signup,
+            },
             if g.noindex {
                 " · hidden from search engines"
             } else {
