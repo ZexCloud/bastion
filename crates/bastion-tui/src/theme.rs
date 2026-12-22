@@ -448,3 +448,26 @@ pub fn dur(secs: u64) -> String {
         s => format!("{}d {}h", s / 86400, (s % 86400) / 3600),
     }
 }
+
+/// The colour for how full something is: fine, moderate (from 60%), high (from 85%).
+pub fn level(full: f64) -> Color {
+    if full >= 0.85 {
+        bad()
+    } else if full >= 0.6 {
+        warn()
+    } else {
+        good()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuller_means_yellow_then_red() {
+        assert_eq!([0.0, 0.59].map(level), [good(); 2]);
+        assert_eq!([0.6, 0.84].map(level), [warn(); 2]);
+        assert_eq!([0.85, 1.0].map(level), [bad(); 2]);
+    }
+}

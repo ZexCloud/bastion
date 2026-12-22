@@ -1124,24 +1124,15 @@ impl App {
         let inner_w = r.width.saturating_sub(2) as usize;
         let bar_w = inner_w.saturating_sub(5 + 1 + 11).clamp(4, 16);
         let gb = bastion_core::sysinfo::short_bytes;
-        let color = |p: f64| {
-            if p >= 0.9 {
-                bad()
-            } else if p >= 0.7 {
-                warn()
-            } else {
-                good()
-            }
-        };
         // label, bar, then the numbers on the same line when there is room
         let row = |label: &str, frac: f64, note: String| -> Line<'static> {
             let frac = frac.clamp(0.0, 1.0);
             let filled = (frac * bar_w as f64).round() as usize;
             Line::from(vec![
                 Span::styled(format!("{label:<5}"), dim()),
-                Span::styled("█".repeat(filled), Style::default().fg(color(frac))),
+                Span::styled("█".repeat(filled), Style::default().fg(level(frac))),
                 Span::styled("░".repeat(bar_w - filled), Style::default().fg(border())),
-                Span::styled(format!(" {note}"), Style::default().fg(text())),
+                Span::styled(format!(" {note}"), Style::default().fg(level(frac))),
             ])
         };
         let ratio = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f64 / b as f64 };
