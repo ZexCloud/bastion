@@ -654,6 +654,10 @@ pub fn sync(h: &Home, cfg: &Config) -> (bool, Vec<String>) {
             }
         }
     }
+    if let Err(e) = crate::stalwart::sync_visitors(h, cfg) {
+        ok = false;
+        out.push(format!("stalwart: {e:#}"));
+    }
     (ok, out)
 }
 

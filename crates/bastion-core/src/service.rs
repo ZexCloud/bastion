@@ -12,6 +12,7 @@ pub enum Service {
     RpxyL4,
     Hickory,
     Girust,
+    Stalwart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,11 +22,12 @@ pub enum Status {
 }
 
 impl Service {
-    pub const ALL: [Service; 4] = [
+    pub const ALL: [Service; 5] = [
         Service::Rpxy,
         Service::RpxyL4,
         Service::Hickory,
         Service::Girust,
+        Service::Stalwart,
     ];
 
     pub fn id(self) -> &'static str {
@@ -34,6 +36,7 @@ impl Service {
             Self::RpxyL4 => "rpxy-l4",
             Self::Hickory => "hickory-dns",
             Self::Girust => "girust",
+            Self::Stalwart => "stalwart",
         }
     }
     pub fn title(self) -> &'static str {
@@ -42,6 +45,7 @@ impl Service {
             Self::RpxyL4 => "L4 proxy",
             Self::Hickory => "DNS server",
             Self::Girust => "Git host",
+            Self::Stalwart => "Mail & Cloud",
         }
     }
     /// rpxy and rpxy-l4 watch their config file; the others must be restarted.
@@ -55,6 +59,7 @@ impl Service {
             Self::RpxyL4 => "junkurihara/rust-rpxy-l4",
             Self::Hickory => "hickory-dns/hickory-dns",
             Self::Girust => "ZexCloud/girust",
+            Self::Stalwart => "stalwartlabs/stalwart",
         }
     }
     /// Cargo package to build for the `-git` variant.
@@ -91,6 +96,10 @@ impl Service {
         let own = h.bin_dir().join(self.id());
         if own.is_file() {
             return Some(own);
+        }
+        // one found elsewhere may be another version, in use for something else
+        if self == Self::Stalwart {
+            return None;
         }
         std::env::var_os("PATH").and_then(|p| {
             std::env::split_paths(&p)
@@ -178,6 +187,7 @@ impl Service {
                 cfg.nameserver.render(&h.zone_dir()),
             ),
             Self::Girust => (cfg.girust.validate(), cfg.girust.render(h, cfg)),
+            Self::Stalwart => (vec![], crate::stalwart::StalwartConfig::render(h)),
         };
         if !errs.is_empty() {
             bail!("{}", errs.join("; "));
@@ -214,6 +224,9 @@ impl Service {
                     "rpxy-l4 needs at least one route. Add one on the L4 proxy tab (press n), then start it.",
                 )
             }
+            Self::Stalwart if !cfg.stalwart.ready() => {
+                Some("Stalwart is not set up yet: press n on the Mail & Cloud screen.")
+            }
             _ => None,
         }
     }
@@ -241,6 +254,11 @@ impl Service {
         if self == Self::Girust {
             std::fs::create_dir_all(cfg.girust.data_path(h))?;
             cmd.arg("serve");
+        }
+        if self == Self::Stalwart {
+            // the addresses it tells apps and browsers
+            cmd.env("STALWART_PUBLIC_URL", cfg.stalwart.public_url(cfg));
+            cmd.env("TMPDIR", crate::stalwart::temp_dir(h)?);
         }
         let mut child = cmd
             .arg("--config")
@@ -291,7 +309,8 @@ impl Service {
         };
         let p = Pid::from_raw(pid as i32);
         kill(p, Signal::SIGTERM)?;
-        for _ in 0..30 {
+        // a database needs a moment to be closed
+        for _ in 0..if self == Self::Stalwart { 200 } else { 30 } {
             std::thread::sleep(std::time::Duration::from_millis(100));
             if self.status(h) == Status::Stopped {
                 forget();

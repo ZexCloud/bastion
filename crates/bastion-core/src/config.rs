@@ -55,6 +55,8 @@ pub struct Config {
     #[serde(default)]
     pub girust: GirustConfig,
     #[serde(default)]
+    pub stalwart: crate::stalwart::StalwartConfig,
+    #[serde(default)]
     pub ui: UiConfig,
     /// Self-update settings.
     #[serde(default)]

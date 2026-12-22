@@ -200,6 +200,18 @@ From the shell: `bastion router`, `bastion router on | off | sync`, `bastion rou
 
 When a certificate covers several of your sites, browsers may load the second one over the connection they opened for the first. rpxy refuses that by default (error 421), and some browsers then show an error instead of trying again. Bastion therefore allows it as soon as two sites have HTTPS (`ignore_sni_consistency` in rpxy). **Shared conn.** in the HTTP proxy settings (`p`) turns that off.
 
+## Mail & Cloud (F3)
+
+Your own calendars, contacts and files, on your own server, for yourself and whoever you give an account. They sync with the apps already on phones and computers (CalDAV, CardDAV, WebDAV). Behind it is [Stalwart](https://stalw.art), a mail and collaboration server written in Rust.
+
+* **Set up:** press `n`, choose an address (`cloud.example.org`) and make the first account. Bastion downloads Stalwart (checksum verified), sets it up without its web wizard, and adds a row on the Ports tab, which takes care of the name, HTTPS and the proxy.
+* **Accounts:** `a` adds one, `e` sets a new password, `A` makes someone an administrator, `d` deletes the account with everything in it. Administrators can read everybody's data.
+* **Connect:** `c` shows what to type into a phone, Thunderbird or a file manager. In a browser, `/account` is for passwords, app passwords and passkeys, `/admin` for everything else Stalwart can do.
+* **Blocked?** After about 100 wrong passwords from one address Stalwart blocks it. A phone that still has an old password can do that to a whole household; `u` lets everybody in again. With the L4 proxy **In front**, Stalwart cannot tell visitors apart, so nobody is blocked for wrong passwords there: use strong ones.
+* **Memory:** about 150 to 200 MB when idle. On machines with less than 2 GB Bastion gives it smaller caches.
+* **Where:** everything is in `~/.bastion/stalwart/data`; back that folder up while Stalwart is stopped. It only listens on this machine (`127.0.0.1:8920`), behind the HTTP proxy. Bastion manages it with an account of its own called `bastion`; do not delete that.
+* **Mail with the outside world** is not part of this yet: no mail ports are opened. A Stalwart installed by other means is left alone and not used.
+
 ## Host your own site: `n`
 
 On the Ports tab press `n`, type a name (`hello.example.org`) and, if you like, a heading and some text. Bastion makes a folder with a first page and serves it; the name, HTTPS and the on/off switch work as for any other row. You need no web server.

@@ -35,7 +35,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             Service::Rpxy => format!("{} sites", app.cfg.proxy.apps.len()),
             Service::RpxyL4 => format!("{} routes", app.cfg.l4.routes.len()),
             Service::Hickory => format!("{} zones", app.cfg.nameserver.zones.len()),
-            Service::Girust => String::new(),
+            Service::Girust | Service::Stalwart => String::new(),
         };
         f.render_widget(
             Paragraph::new(vec![

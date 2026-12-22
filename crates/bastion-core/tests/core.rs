@@ -1584,3 +1584,56 @@ fn sidebar_sizes_are_short_and_never_hide_a_little() {
     assert_eq!(s(468_107_264), "446M");
     assert_eq!(s(4_111_990_784), "3.8G");
 }
+
+#[test]
+fn stalwart_names_answers_and_its_row() {
+    use bastion_core::stalwart::{StalwartConfig, account_name, refusal, sync_row};
+    assert_eq!(account_name(" Anna ").unwrap(), "anna");
+    assert_eq!(account_name("anna@example.org").unwrap(), "anna");
+    for bad in ["", "an na", ".anna", "a..b", "bastion", "a/b"] {
+        assert!(account_name(bad).is_err(), "{bad}");
+    }
+    let r = |s: &str| refusal(&serde_json::from_str(s).unwrap());
+    assert_eq!(r(r#"["x:A/set",{"created":{"a":{"id":"b"}}},"0"]"#), None);
+    let weak = r(
+        r#"["x:A/set",{"notCreated":{"a":{"type":"invalidProperties","description":"Too weak","properties":["secret"]}}},"0"]"#,
+    );
+    assert_eq!(weak.as_deref(), Some("Too weak"));
+    let other = r(
+        r#"["x:A/set",{"notUpdated":{"a":{"type":"x","description":"Bad","properties":["quota"]}}},"0"]"#,
+    );
+    assert_eq!(other.as_deref(), Some("Bad (quota)"));
+    assert_eq!(
+        r(r#"["error",{"type":"unknownMethod"},"0"]"#).as_deref(),
+        Some("unknownMethod")
+    );
+
+    let mut cfg = Config::default();
+    cfg.stalwart = StalwartConfig {
+        hostname: "cloud.example.org".into(),
+        domain: "example.org".into(),
+        ..Default::default()
+    };
+    assert!(cfg.stalwart.validate().is_ok() && !cfg.stalwart.ready());
+    sync_row(&mut cfg);
+    cfg.stalwart.hostname = "dav.example.org".into();
+    sync_row(&mut cfg);
+    assert_eq!(cfg.ports.len(), 1, "one row, kept up to date");
+    let e = &cfg.ports[0];
+    assert_eq!(
+        (
+            e.name.as_str(),
+            e.hostname.as_str(),
+            e.target.as_str(),
+            e.auto
+        ),
+        ("cloud", "dav.example.org", "127.0.0.1:8920", true)
+    );
+    assert_eq!(cfg.stalwart.public_url(&cfg), "https://dav.example.org");
+    // without a setup there is nothing to start
+    assert!(
+        bastion_core::service::Service::Stalwart
+            .nothing_to_serve(&home(), &cfg)
+            .is_some()
+    );
+}

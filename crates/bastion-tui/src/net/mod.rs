@@ -11,6 +11,7 @@ pub mod router;
 mod sites;
 mod wg;
 mod zones;
+pub use ports::{apply as apply_ports, open_connect, site_name};
 pub use zones::{ZonesView, autoload as zones_autoload};
 
 use crate::{app::*, form::Form, theme::*};
@@ -137,6 +138,9 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::IfaceFilter => overview::submit_filter(app, form),
         FormId::ThemeColors => submit_theme_colors(app, form),
         FormId::GitSettings => crate::git::submit_settings(app, form),
+        FormId::MailSetup => crate::mail::submit_setup(app, form),
+        FormId::MailAccount => crate::mail::submit_account(app, form),
+        FormId::MailPassword(id) => crate::mail::submit_password(app, id, form),
         FormId::GitSetup => crate::git::submit_setup(app, form),
         FormId::GitPromote => crate::git::submit_promote(app, form),
     }
@@ -216,6 +220,7 @@ pub fn run_action(app: &mut App, a: Action) {
                 ports::apply(app, "closed");
             }
         }
+        Action::DeleteMailAccount(id) => crate::mail::delete(app, id),
         Action::DeleteRemoteRec(i) => zones::delete_record(app, i),
         Action::DeleteRemoteZone(i) => zones::delete_zone(app, i),
         Action::DeleteDdns(i) => {

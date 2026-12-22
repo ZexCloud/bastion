@@ -122,6 +122,7 @@ pub fn has_work(cfg: &Config) -> bool {
         || crate::sites::has_sites(cfg)
         // routers forget what they were asked
         || cfg.router.on()
+        || cfg.stalwart.ready()
         // something has to close them when their time is over
         || cfg.ports.iter().any(|e| e.active() && e.until != 0)
 }
@@ -190,6 +191,9 @@ pub fn tick(h: &Home) {
                         );
                     }
                 }
+            }
+            if let Err(e) = crate::stalwart::sync_visitors(h, &cfg) {
+                println!("{} stalwart: {e:#}", stamp());
             }
             let mut issued = false;
             for c in cfg.certs.iter().filter(|c| c.enabled) {

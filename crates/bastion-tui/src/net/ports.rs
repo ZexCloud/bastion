@@ -567,7 +567,7 @@ pub fn submit_sudo(app: &mut App, f: &mut Form) -> Result<()> {
 const CONNECT: [&str; 3] = ["dynv6", "cloudflare", "duckdns"];
 
 /// The one-time step that makes names and certificates automatic.
-fn open_connect(app: &mut App, then: Option<bool>) {
+pub fn open_connect(app: &mut App, then: Option<bool>) {
     let then_add = then.is_some();
     app.modal = Modal::Form(
         FormId::ConnectDns(then),

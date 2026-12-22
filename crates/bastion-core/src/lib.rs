@@ -29,6 +29,7 @@ pub mod router;
 pub mod selfupdate;
 pub mod service;
 pub mod sites;
+pub mod stalwart;
 pub mod sysinfo;
 pub mod tunnels;
 pub mod ui;

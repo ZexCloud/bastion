@@ -3,6 +3,7 @@ mod form;
 mod git;
 mod guide;
 mod health;
+mod mail;
 mod net;
 mod term;
 mod theme;
@@ -43,7 +44,7 @@ enum Cmd {
     Doctor,
     /// Regenerate configs from bastion.toml and start any service that has entries (headless, good for boot scripts)
     Apply,
-    /// Start a service: rpxy | rpxy-l4 | hickory-dns | girust
+    /// Start a service: rpxy | rpxy-l4 | hickory-dns | girust | stalwart
     Start { service: String },
     /// Stop a service
     Stop { service: String },
@@ -174,7 +175,9 @@ fn svc(s: &str) -> Result<Service> {
         .into_iter()
         .find(|x| x.id() == s)
         .ok_or_else(|| {
-            anyhow::anyhow!("unknown service '{s}' (rpxy | rpxy-l4 | hickory-dns | girust)")
+            anyhow::anyhow!(
+                "unknown service '{s}' (rpxy | rpxy-l4 | hickory-dns | girust | stalwart)"
+            )
         })
 }
 

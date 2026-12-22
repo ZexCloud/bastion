@@ -59,7 +59,10 @@ impl Module {
         }
     }
     pub fn ready(self) -> bool {
-        matches!(self, Self::Networking | Self::Terminal | Self::Git)
+        matches!(
+            self,
+            Self::Networking | Self::Terminal | Self::Mail | Self::Git
+        )
     }
 }
 
@@ -121,6 +124,10 @@ pub enum FormId {
     GitSettings,
     GitSetup,
     GitPromote,
+    MailSetup,
+    MailAccount,
+    /// the account's id
+    MailPassword(String),
     IfaceFilter,
     ThemeColors,
     DdnsAccount(Option<usize>),
@@ -156,6 +163,7 @@ pub enum Action {
     DeleteCert(usize),
     CertOff(usize),
     DeletePort(usize),
+    DeleteMailAccount(String),
     DeleteRemoteRec(usize),
     DeleteRemoteZone(usize),
     SelfUpdate(Box<bastion_core::selfupdate::Update>),
@@ -220,6 +228,7 @@ pub struct App {
     /// girust's answer to "do you still need first-run setup?", refreshed while the Git goal is open
     pub git_inst: Option<bastion_core::girust::Instance>,
     pub git_polled: Instant,
+    pub mail: crate::mail::MailView,
     pub iface_grep: bastion_core::filter::Grep,
     pub tunnels: Vec<bastion_core::tunnels::Tunnel>,
     pub tunnels_polled: Instant,
@@ -291,6 +300,13 @@ pub enum Job {
         ok: bool,
         text: String,
     },
+    /// Stalwart was set up: the settings to keep
+    MailReady(Box<bastion_core::stalwart::StalwartConfig>),
+    /// its accounts (`msg` = what to tell the user)
+    MailAccounts(
+        Result<Vec<bastion_core::stalwart::Account>, String>,
+        Option<String>,
+    ),
     /// zones of a DNS account (`msg` = what to tell the user)
     Zones {
         acct: String,
@@ -347,6 +363,7 @@ impl App {
             tunnels_polled: Instant::now() - std::time::Duration::from_secs(60),
             sel_tunnel: 0,
             git_polled: Instant::now() - std::time::Duration::from_secs(60),
+            mail: Default::default(),
             ifaces: vec![],
             rates: HashMap::new(),
             hist: HashMap::new(),
@@ -549,6 +566,8 @@ impl App {
                     }
                 },
                 Job::Zones { .. } | Job::Recs { .. } => {}
+                Job::MailReady(c) => crate::mail::ready(self, *c),
+                Job::MailAccounts(r, msg) => crate::mail::loaded(self, r, msg),
                 Job::Provisioned { changes, ok, text } => {
                     if !changes.is_empty() {
                         changes.apply(&mut self.cfg);
@@ -598,6 +617,9 @@ impl App {
         }
         if self.module == Module::Networking && self.tab == NetTab::Zones && self.modal_is_none() {
             net::zones_autoload(self);
+        }
+        if self.module == Module::Mail && self.modal_is_none() {
+            crate::mail::autoload(self);
         }
         if self.last_sample.elapsed().as_millis() >= 1000 {
             self.sample();
@@ -866,6 +888,7 @@ impl App {
         match self.module {
             Module::Networking => net::key(self, k),
             Module::Git => crate::git::key(self, k),
+            Module::Mail => crate::mail::key(self, k),
             _ => {}
         }
     }
@@ -946,6 +969,7 @@ impl App {
         match self.module {
             Module::Networking => net::draw(self, f, cols[1]),
             Module::Git => crate::git::draw(self, f, cols[1]),
+            Module::Mail => crate::mail::draw(self, f, cols[1]),
             Module::Terminal => {
                 let c = self.cfg.clone();
                 self.terms.draw(f, cols[1], &c)
@@ -1277,15 +1301,6 @@ impl ratatui::widgets::Widget for Block0 {
 
 fn planned(f: &mut Frame, r: Rect, m: Module) {
     let (what, bullets): (&str, &[&str]) = match m {
-        Module::Mail => (
-            "Stalwart: mail, calendars, contacts and file storage",
-            &[
-                "install + supervise stalwart",
-                "domains, accounts, aliases, DKIM/SPF/DMARC helper",
-                "queue + delivery log viewer",
-                "calendar & contacts users, WebDAV storage quotas",
-            ],
-        ),
         Module::Files => (
             "Files & storage",
             &[
