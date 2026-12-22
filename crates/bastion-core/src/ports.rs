@@ -54,10 +54,10 @@ impl Kind {
             .find(|k| k.as_str() == s.trim())
             .unwrap_or_default()
     }
-    fn tcp(self) -> bool {
+    pub(crate) fn tcp(self) -> bool {
         matches!(self, Self::Tcp | Self::Both)
     }
-    fn udp(self) -> bool {
+    pub(crate) fn udp(self) -> bool {
         matches!(self, Self::Udp | Self::Both)
     }
 }

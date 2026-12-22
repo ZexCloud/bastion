@@ -138,6 +138,79 @@ pub fn plain_with_wildcard(cfg: &mut Config, i: usize) -> usize {
     at
 }
 
+/// Is this published address (or network) one this machine has, or one we sent before?
+fn ours_v6(data: &str, prev: &EntryState, local: &[std::net::Ipv6Addr]) -> bool {
+    let (ip, len) = data.split_once('/').unwrap_or((data, "128"));
+    let (Ok(ip), Ok(len)) = (ip.parse::<std::net::Ipv6Addr>(), len.parse::<u8>()) else {
+        return false;
+    };
+    let net = netinfo::network_of(ip, len);
+    data == prev.ipv6
+        || data == prev.prefix
+        || local.iter().any(|l| netinfo::network_of(*l, len) == net)
+}
+
+/// IPv6 is off for this entry, but the zone may still publish an old address, and visitors' browsers
+/// try that first. Takes away what is ours when `remove` is set, everything with `all`.
+/// Returns `(removed, still there)`.
+fn drop_v6(
+    e: &Entry,
+    p: &Provider,
+    prev: &EntryState,
+    remove: bool,
+    all: bool,
+) -> Result<(Vec<String>, Vec<String>)> {
+    let local: Vec<std::net::Ipv6Addr> = netinfo::interfaces()
+        .iter()
+        .flat_map(|i| &i.addrs)
+        .filter_map(|a| a.split('/').next()?.parse().ok())
+        .collect();
+    let (mut gone, mut left) = (vec![], vec![]);
+    for s in crate::records::published_v6(p, &e.host)? {
+        if all || remove && ours_v6(&s.data, prev, &local) {
+            crate::records::remove_stray(p, &s)?;
+            gone.push(s.data);
+        } else {
+            left.push(s.data);
+        }
+    }
+    if gone.is_empty() {
+        return Ok((gone, left));
+    }
+    // look again: the provider's word is not enough, an ignored request also says OK
+    left = crate::records::published_v6(p, &e.host)?
+        .into_iter()
+        .map(|s| s.data)
+        .collect();
+    gone.retain(|g| !left.contains(g));
+    Ok((gone, left))
+}
+
+/// Remove every IPv6 address the zone of entry `name` publishes for its own name.
+pub fn clear_v6(h: &Home, cfg: &Config, name: &str) -> Result<String> {
+    let e = cfg
+        .ddns
+        .entries
+        .iter()
+        .find(|e| e.name == name)
+        .context("that entry is gone")?;
+    let p = provider_of(cfg, e).context("its DNS account is gone")?;
+    let (gone, left) = drop_v6(e, p, &EntryState::default(), true, true)?;
+    let mut st = load_state(h);
+    if let Some(s) = st.get_mut(name) {
+        s.stray = left.join(", ");
+        save_state(h, &st);
+    }
+    if !left.is_empty() {
+        bail!(
+            "{} still publishes {}: the provider did not remove it",
+            e.host,
+            left.join(", ")
+        );
+    }
+    Ok(format!("removed {} from {}", gone.join(", "), e.host))
+}
+
 /// Providers have been seen losing records, so look every now and then and put them back.
 const NAMES_SECS: u64 = 900;
 
@@ -187,6 +260,9 @@ pub struct EntryState {
     /// When the wildcard and the other names were last seen to be there (unix seconds)
     #[serde(default)]
     pub names_at: u64,
+    /// IPv6 addresses the provider still publishes although IPv6 is off here
+    #[serde(default)]
+    pub stray: String,
 }
 
 pub type State = BTreeMap<String, EntryState>;
@@ -215,7 +291,7 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn lookup_v4(url: &str) -> Result<String> {
+pub(crate) fn lookup_v4(url: &str) -> Result<String> {
     let r = http::get(url, &[], &["-4"])?;
     let ip = r.body.trim().to_string();
     if !r.ok() || ip.parse::<std::net::Ipv4Addr>().is_err() {
@@ -319,6 +395,33 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
         };
         next.ok = true;
         next.names_at = prev.names_at;
+        next.stray = prev.stray.clone();
+        if look && e.ipv6 == V6Mode::Off && matches!(acct.kind, Provider::Dynv6 { .. }) {
+            // just switched off, or asked for by hand; otherwise only look
+            let remove = force || !prev.ipv6.is_empty() || !prev.prefix.is_empty();
+            match drop_v6(e, &acct.kind, &prev, remove, false) {
+                Ok((gone, left)) => {
+                    next.stray = left.join(", ");
+                    if !gone.is_empty() {
+                        next.message =
+                            format!("{} · removed IPv6 {}", next.message, gone.join(", "));
+                    }
+                    if !left.is_empty() {
+                        next.message =
+                            format!("{} · still publishes IPv6 {}", next.message, next.stray);
+                    }
+                }
+                Err(err) if remove => {
+                    next.message = format!(
+                        "{} · could not check for an old IPv6 address: {err:#}",
+                        next.message
+                    );
+                }
+                Err(_) => {}
+            }
+        } else if e.ipv6 != V6Mode::Off {
+            next.stray.clear();
+        }
         if look {
             match keep_names(cfg, e, &acct.kind) {
                 Ok(added) => {
@@ -357,6 +460,7 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                 fingerprint: prev.fingerprint.clone(),
                 sent: prev.sent.clone(),
                 names_at: prev.names_at,
+                stray: prev.stray.clone(),
             };
             state.insert(e.name.clone(), s.clone());
             save_state(h, state);

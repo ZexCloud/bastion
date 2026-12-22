@@ -46,6 +46,12 @@ pub enum Fix {
     LocalTargets,
     StartDaemon,
     InstallService,
+    /// forward the served ports on the home router
+    RouterOn,
+    /// remove the IPv6 addresses a dynamic DNS name still has although IPv6 is off
+    ClearV6 {
+        entry: String,
+    },
 }
 
 impl Fix {
@@ -60,6 +66,8 @@ impl Fix {
             Self::RemovePort { name } => format!("remove the '{name}' row"),
             Self::LocalTargets => "change them to 127.0.0.1".into(),
             Self::StartDaemon => "start the background process".into(),
+            Self::RouterOn => "let Bastion open them on the router (UPnP)".into(),
+            Self::ClearV6 { .. } => "remove the old IPv6 address".into(),
             Self::InstallService => "start it at every boot (systemd user service)".into(),
         }
     }
@@ -153,6 +161,43 @@ pub fn local_targets(h: &Home, cfg: &Config) -> Vec<(String, String)> {
     }
     v.retain(|(_, t)| split(t).is_some_and(|(host, _)| is_local(host)));
     v
+}
+
+/// From what was last seen; asks nobody.
+fn router_issues(h: &Home, cfg: &Config) -> Vec<Issue> {
+    let mut st = crate::router::load_state(h);
+    if st.checked == 0 || cfg.router.auto == Some(false) {
+        return vec![];
+    }
+    let keys: Vec<String> = crate::router::wanted(h, cfg)
+        .iter()
+        .filter(|w| w.on)
+        .map(|w| w.key())
+        .collect();
+    st.rows.retain(|r| keys.contains(&r.key));
+    if cfg.router.on() {
+        return crate::router::problems(&st, true)
+            .into_iter()
+            .map(|p| issue(p, None))
+            .collect();
+    }
+    let shut: Vec<&str> = st
+        .rows
+        .iter()
+        .filter(|r| !r.ok)
+        .map(|r| r.key.as_str())
+        .collect();
+    if !st.found || shut.is_empty() || st.unreachable().is_some() {
+        return vec![];
+    }
+    vec![issue(
+        format!(
+            "your router ({}) lists no forward for {}, so visitors from the internet may not get in. Forwarded by hand already? Then say no: Ports tab, u, a",
+            st.model,
+            shut.join(", ")
+        ),
+        Some(Fix::RouterOn),
+    )]
 }
 
 /// Everything that is set up in a way that cannot work (or will stop working).
@@ -291,6 +336,25 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
         }
     }
 
+    let seen = crate::ddns::load_state(h);
+    for e in cfg.ddns.entries.iter().filter(|e| e.enabled) {
+        if e.ipv6 == crate::ddns::V6Mode::Off
+            && let Some(s) = seen.get(&e.name).filter(|s| !s.stray.is_empty())
+        {
+            out.push(issue(
+                format!(
+                    "{} still has an IPv6 address ({}) although IPv6 is off here: browsers try it first, so the site is slow or fails for visitors if it does not work",
+                    e.host, s.stray
+                ),
+                Some(Fix::ClearV6 {
+                    entry: e.name.clone(),
+                }),
+            ));
+        }
+    }
+
+    out.extend(router_issues(h, cfg));
+
     let listen_everywhere = |t: &str| local_target(t) != t.trim();
     let zeros = cfg.ports.iter().any(|e| listen_everywhere(&e.target))
         || cfg
@@ -336,7 +400,7 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
                 if crate::sites::has_sites(cfg) {
                     "the background process is stopped, so your hosted sites are down and DNS and certificates are not kept up"
                 } else {
-                    "the background process is stopped, so DNS updates and certificate renewals are not happening"
+                    "the background process is stopped, so DNS, certificates and router ports are not kept up"
                 },
                 Some(Fix::StartDaemon),
             ));
@@ -412,7 +476,8 @@ pub fn apply(cfg: &mut Config, fix: &Fix) -> Result<()> {
                 *t = local_target(t);
             }
         }
-        Fix::StartDaemon | Fix::InstallService => {}
+        Fix::RouterOn => cfg.router.auto = Some(true),
+        Fix::StartDaemon | Fix::InstallService | Fix::ClearV6 { .. } => {}
     }
     Ok(())
 }
@@ -424,6 +489,17 @@ pub fn after(h: &Home, cfg: &Config, fix: &Fix) -> Result<String> {
         Fix::StartDaemon => {
             crate::daemon::start(h)?;
             return Ok("background process started".into());
+        }
+        Fix::ClearV6 { entry } => return crate::ddns::clear_v6(h, cfg, entry),
+        Fix::RouterOn => {
+            let st = crate::router::sync(h)?;
+            crate::daemon::start(h)?;
+            if let Some(p) = crate::router::problems(&st, true).into_iter().next() {
+                anyhow::bail!("{p}");
+            }
+            return Ok(
+                "done: the router forwards the ports here, and Bastion keeps it that way".into(),
+            );
         }
         Fix::WildcardHost { .. } => {
             crate::ddns::run_due(h, cfg, true);
@@ -515,12 +591,26 @@ pub fn doctor(h: &Home, cfg: &Config) -> (bool, Vec<String>) {
                     join(&mine)
                 ));
             }
-            out.push("  ✓ that is this machine".into());
             let port = if https {
                 cfg.proxy.listen_port_tls
             } else {
                 cfg.proxy.listen_port
             };
+            if let Some(i) = ips.iter().find(|i| i.is_ipv6() && !mine.contains(i)) {
+                return Err(format!(
+                    "its IPv6 address {i} is not this machine. Browsers try IPv6 first, so visitors wait or see an error: remove it at the DNS provider (Zones tab), or set the entry's IPv6 on the DDNS tab"
+                ));
+            }
+            out.push("  ✓ that is this machine".into());
+            if ips.iter().any(|i| i.is_ipv6()) {
+                let st = crate::router::load_state(h);
+                let open = st.v6 == crate::router::V6::Open
+                    || st.holes.iter().any(|x| x.port == port && !x.udp);
+                if !open {
+                    out.push("  ! it also has an IPv6 address. Home routers normally block visitors on IPv6, and browsers try it".into());
+                    out.push("    first: if the site is slow or fails on mobile data, set IPv6 to off (DDNS tab, e)".into());
+                }
+            }
             if !answers(&format!("127.0.0.1:{port}")) {
                 return Err(format!(
                     "nothing is listening on port {port}: start the proxy"
@@ -601,6 +691,40 @@ pub fn doctor(h: &Home, cfg: &Config) -> (bool, Vec<String>) {
                 out.push(format!("  ✗ {m}"));
             }
             None => out.push("  ✓ open, and the target answers".into()),
+        }
+        out.push(String::new());
+    }
+    if crate::router::wanted(h, cfg).iter().any(|w| w.on) {
+        match crate::router::look(h) {
+            Ok(st) if st.found => {
+                out.push(format!(
+                    "router: {} (internet address {})",
+                    st.model, st.external
+                ));
+                for r in &st.rows {
+                    if r.ok {
+                        out.push(format!("  ✓ port {}: {}", r.key, r.text));
+                    } else if cfg.router.on() {
+                        fine = false;
+                        out.push(format!("  ✗ port {}: {}", r.key, r.text));
+                    } else {
+                        out.push(format!(
+                            "  – port {}: {} over UPnP (Bastion can do it: Ports tab, u)",
+                            r.key, r.text
+                        ));
+                    }
+                }
+                if let Some(m) = st.unreachable() {
+                    fine = false;
+                    out.push(format!("  ✗ {m}"));
+                }
+                let note = crate::router::v6_note(&st);
+                if !note.is_empty() {
+                    out.push(format!("  – {note}"));
+                }
+            }
+            Ok(st) => out.push(format!("router: {}", st.message)),
+            Err(e) => out.push(format!("router: {e:#}")),
         }
         out.push(String::new());
     }

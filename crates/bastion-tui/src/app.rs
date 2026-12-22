@@ -170,6 +170,8 @@ pub enum Modal {
     Guide,
     /// problems and their fixes (`!`), with the selected one
     Health(usize),
+    /// port forwarding on the router (`u` on the Ports tab)
+    Router(usize),
     /// which group to look at (`g`)
     Groups(usize),
     Text {
@@ -601,6 +603,10 @@ impl App {
                 crate::health::key(self, sel, k);
                 return;
             }
+            Modal::Router(sel) => {
+                net::router::key(self, sel, k);
+                return;
+            }
             Modal::Groups(sel) => {
                 net::groups::key_modal(self, sel, k);
                 return;
@@ -880,6 +886,7 @@ impl App {
             Modal::Form(_, form) => form.render(f, area),
             Modal::Guide => crate::guide::draw(self, f, area),
             Modal::Health(sel) => crate::health::draw(self, f, area, *sel),
+            Modal::Router(sel) => net::router::draw(self, f, area, *sel),
             Modal::Groups(sel) => net::groups::draw_modal(self, f, area, *sel),
             Modal::Confirm(t, _) => {
                 let w = (t.chars().count() as u16 + 8).clamp(30, area.width);

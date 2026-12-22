@@ -34,6 +34,9 @@ pub struct Config {
     /// Where the sites Bastion hosts itself are served (loopback).
     #[serde(default)]
     pub sites: crate::sites::SitesConfig,
+    /// Port forwarding on the home router (UPnP).
+    #[serde(default)]
+    pub router: crate::router::RouterConfig,
     #[serde(default)]
     pub wireguard: WgConfig,
     #[serde(default)]

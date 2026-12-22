@@ -227,6 +227,22 @@ fn dynv6_update(token: &str, u: &Update) -> Result<String> {
     Ok(answers.join("; "))
 }
 
+pub(crate) fn dynv6_clear_prefix(token: &str, zone: &str) -> Result<()> {
+    let base = std::env::var("BASTION_DYNV6_API").map_or_else(
+        |_| "https://dynv6.com".to_string(),
+        |b| b.trim_end_matches("/api/v2").to_string(),
+    );
+    dynv6_get(
+        &format!(
+            "{base}/api/update?zone={}&token={}&ipv6prefix=-",
+            enc(zone),
+            enc(token)
+        ),
+        &[],
+    )
+    .map(|_| ())
+}
+
 fn dynv6_get(url: &str, extra: &[&str]) -> Result<String> {
     let r = http::get(url, &[], extra)?;
     if !r.ok() {

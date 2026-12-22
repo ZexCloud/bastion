@@ -7,6 +7,7 @@ mod ns;
 mod overview;
 mod ports;
 mod proxy;
+pub mod router;
 mod sites;
 mod wg;
 mod zones;

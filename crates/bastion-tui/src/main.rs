@@ -87,6 +87,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<PortsCmd>,
     },
+    /// Port forwarding on the home router over UPnP: show it, switch it on or off
+    Router {
+        #[command(subcommand)]
+        action: Option<RouterCmd>,
+    },
     /// Add a command as a tab in the embedded terminal, e.g. `bastion addon add btop btop`
     Addon {
         #[command(subcommand)]
@@ -100,6 +105,22 @@ enum PortsCmd {
     List,
     /// Start, reload and stop proxies so they match the entries
     Sync,
+}
+
+#[derive(Subcommand)]
+enum RouterCmd {
+    /// Show what the router forwards here, changing nothing (default)
+    Status,
+    /// Let Bastion forward the served ports and keep it that way
+    On,
+    /// Remove Bastion's forwards and leave the router alone
+    Off,
+    /// Check and repair the forwards now
+    Sync,
+    /// Leave one port alone, e.g. 80/tcp
+    Skip { port: String },
+    /// Forward a skipped port again
+    Unskip { port: String },
 }
 
 #[derive(Subcommand)]
@@ -386,7 +407,8 @@ fn main() -> Result<()> {
         Some(Cmd::Ports { action }) => {
             if matches!(action, Some(PortsCmd::Sync)) {
                 provision(&home, &mut cfg)?;
-                let (ok, lines) = bastion_core::ports::sync(&home, &cfg);
+                let (ok, mut lines) = bastion_core::ports::sync(&home, &cfg);
+                lines.extend(bastion_core::router::after_change(&home, &cfg));
                 if bastion_core::daemon::has_work(&cfg) {
                     bastion_core::daemon::start(&home)?;
                 }
@@ -406,6 +428,38 @@ fn main() -> Result<()> {
             }
             for l in d {
                 println!("{l}");
+            }
+            Ok(())
+        }
+        Some(Cmd::Router { action }) => {
+            use bastion_core::router;
+            let mut change = true;
+            match &action {
+                None | Some(RouterCmd::Status) => change = false,
+                Some(RouterCmd::Sync) => {}
+                Some(RouterCmd::On) => cfg.router.auto = Some(true),
+                Some(RouterCmd::Off) => cfg.router.auto = Some(false),
+                Some(RouterCmd::Skip { port } | RouterCmd::Unskip { port }) => {
+                    let skip = matches!(action, Some(RouterCmd::Skip { .. }));
+                    router::set_port(&mut cfg, &home, port, !skip)?;
+                }
+            }
+            if change {
+                cfg.save(&home)?;
+            }
+            let st = if change {
+                router::sync(&home)?
+            } else {
+                router::look(&home)?
+            };
+            if cfg.router.on() {
+                bastion_core::daemon::start(&home)?;
+            }
+            for l in router::describe(&home, &cfg, &st) {
+                println!("{l}");
+            }
+            if change && !router::problems(&st, cfg.router.on()).is_empty() {
+                std::process::exit(1);
             }
             Ok(())
         }

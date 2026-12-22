@@ -15,7 +15,7 @@ fn cur(app: &App) -> Option<usize> {
 
 pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let rows = Layout::vertical([
-        Constraint::Length(4),
+        Constraint::Length(5),
         Constraint::Min(5),
         Constraint::Length(7),
     ])
@@ -61,6 +61,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 bold(text()),
             )),
             dns,
+            router::summary(app, &bastion_core::router::load_state(&app.home)),
         ])
         .block(panel("Ports · automatic", true)),
         rows[0],
@@ -232,7 +233,11 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                 )));
                 lines.push(Line::from(Span::styled(format!(" {line}"), dim())));
                 lines.push(Line::from(Span::styled(
-                    " Details: DDNS, Certs and Zones tabs. Your router must forward ports 80 and 443 here.",
+                    if app.cfg.router.on() {
+                        " Details: DDNS, Certs and Zones tabs. Router: u."
+                    } else {
+                        " Details: DDNS, Certs and Zones tabs. Your router must forward ports 80 and 443 here (u does it)."
+                    },
                     dim(),
                 )));
             }
@@ -309,6 +314,9 @@ pub fn key(app: &mut App, k: KeyEvent) {
     }
     if k.code == KeyCode::Char('F') {
         return fix_ports(app);
+    }
+    if k.code == KeyCode::Char('u') {
+        return router::open(app);
     }
     if k.code == KeyCode::Char('D') {
         return open_connect(app, None);
@@ -635,7 +643,9 @@ fn apply_with(app: &mut App, word: &str, grant: Option<Priv>) {
         let changes = auto::provision(&h, &cfg);
         let mut cfg = cfg;
         changes.apply(&mut cfg);
-        let (ok, lines) = ports::sync(&h, &cfg);
+        let (ok, mut lines) = ports::sync(&h, &cfg);
+        // reads the saved settings; names and certificates made just now do not change the ports
+        lines.extend(bastion_core::router::after_change(&h, &cfg));
         let text = if lines.is_empty() {
             word
         } else {

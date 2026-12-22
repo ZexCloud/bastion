@@ -65,8 +65,9 @@ pub fn request_h(
     }
     cfg.push_str("include\nwrite-out = \"\\n%{http_code}\"\n");
     let mut child = Command::new("curl")
-        .args(extra)
         .args(["--config", "-"])
+        // after the config, so that they win over it
+        .args(extra)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

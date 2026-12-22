@@ -111,7 +111,7 @@ The packages hold static binaries (`bastion` and `bst`) and have no dependencies
 Keeps hostnames pointed at this machine when your home address changes (home ISP, CG-NAT with IPv6).
 
 * **Accounts** are defined once: dynv6, DuckDNS, Cloudflare, or your own: a **URL** (HTTP GET with `{host} {ipv4} {ipv6} {prefix}`) or a **command** (any script; it gets `BASTION_ACTION` = `update` | `txt-set` | `txt-clear`, `BASTION_HOST`, `BASTION_IPV4`, `BASTION_IPV6`, `BASTION_IPV6_PREFIX`, `BASTION_TXT_NAME`, `BASTION_TXT_VALUE`).
-* **Hostnames** choose what to publish: IPv4, the machine's IPv6 address, or only the /64 **prefix** (dynv6 then combines it with the host ID/MAC you set up there). IPv6 comes from a stable public address on the chosen interface (temporary/privacy addresses are skipped).
+* **Hostnames** choose what to publish: IPv4, the machine's IPv6 address, or only the /64 **prefix** (dynv6 then combines it with the host ID/MAC you set up there). Switching IPv6 **off** also removes this machine's old IPv6 address from a dynv6 zone, because browsers would keep trying it first; one Bastion does not recognise is reported under `!` with a key to remove it. At other providers, remove it there. IPv6 comes from a stable public address on the chosen interface (temporary/privacy addresses are skipped).
 * **Wildcard**: Bastion also keeps a `*.yourname` record, so every name under yours leads here and a new site needs no DNS work. This is automatic for dynv6 zones Bastion looks after for a site; for others turn on **Wildcard** in the entry (dynv6, Cloudflare), or type `*.yourname` as the host. DuckDNS does it by itself. Every 15 minutes Bastion checks that the dynv6 records of automatic sites and the wildcards are still there and puts missing ones back. Records that exist are never changed, and turning Wildcard off leaves the record at the provider (delete it on the Zones tab).
 * **Background process** (`s`, or `bastion daemon start`, started by `bastion apply` when entries exist) keeps checking while the dashboard is closed and only contacts the provider when something changed. `bastion ddns update` forces an update; `bastion ddns status` shows the last results.
 * Tokens are stored in `bastion.toml` (mode 0600). dynv6 and DuckDNS detect the IPv4 address themselves; for other providers Bastion asks the IPv4 lookup URL in the settings (`p`).
@@ -172,7 +172,7 @@ Say what should be reachable and Bastion does the rest. The other tabs stay as t
 
 Bastion finds the account that controls the name, points the name at this machine and keeps it that way (for a dynv6 subdomain: a CNAME to your zone, a wildcard `*` record, and Dynamic DNS on the zone), requests a Let's Encrypt certificate, serves plain HTTP until it arrives and then switches to HTTPS, and renews it. The row shows where it stands, e.g. `DNS ✓ · certificate ✓ 78 days · HTTPS ✓`. Everything it creates appears on the DDNS and Certs tabs, and is removed again with the row (DNS records at the provider are left alone). Editing one of those by hand makes it yours: Bastion will not remove it. Turn **Automatic** off to get only the proxying.
 
-Your router still has to forward ports 80 and 443 to this machine; behind carrier-grade NAT only IPv6 visitors can reach it.
+Your router still has to forward ports 80 and 443 to this machine: press `u` and let Bastion do it (next section). Behind carrier-grade NAT only IPv6 visitors can reach it.
 
 **No app, just a page?** See "Host your own site" below.
 
@@ -181,6 +181,18 @@ Your router still has to forward ports 80 and 443 to this machine; behind carrie
 **Ports 80 and 443** belong to root. If Bastion is not running as root, the tab says so: press `F`, enter your sudo password once, and the proxy programs get the right to use them (`setcap cap_net_bind_service`). Reinstalling a proxy loses the right; press `F` again.
 
 Keys: `a` add, `e` edit, `d` delete, `space` on/off, `r` apply now, `D` connect another DNS account. From the shell: `bastion ports`, `bastion ports sync`, `bastion apply`.
+
+## Router: `u`
+
+Visitors arrive at your home router first, which has to send them on to this machine. Press `u` on the Ports tab, then `a`: Bastion asks the router over **UPnP** to forward every port it serves, and keeps it that way. It is off until you switch it on.
+
+* **What is forwarded:** the HTTP proxy's ports, the L4 proxy's port, and the public ports of your entries. `Space` leaves a single port alone. When an entry is closed or deleted its forward goes too, and switching the whole thing off removes all of them.
+* **Only its own:** Bastion's forwards are called `bastion-<name>-<port>`; no other forward is changed. When another device holds a port, the screen says which one.
+* **Kept alive:** forwards are leased for an hour and renewed by the background process, which looks every 5 minutes, so they come back after a router restart or when this machine gets another LAN address. Routers that refuse leases get permanent forwards.
+* **When it cannot help:** the screen says so if the router itself has no public IPv4 address (another router in front, or CG-NAT). To notice that, Bastion compares the router's address with the one the IPv4 lookup URL sees, once an hour.
+* **IPv6:** this forwarding is IPv4 only. If dynamic DNS publishes an IPv6 address, Bastion opens the router's IPv6 firewall too, where the router allows it (IGDv2 or PCP). Many do not; then only the router's own settings can.
+
+From the shell: `bastion router`, `bastion router on | off | sync`, `bastion router skip 80/tcp`. Any program in your home network can use UPnP, which is why some routers have it switched off.
 
 ## Host your own site: `n`
 
@@ -203,6 +215,7 @@ The header shows `⚠ n problems` when the settings cannot work, and saving some
 
 * a certificate for `*.example.org` but not `example.org`, or one from the test server;
 * a site left on plain http although a certificate covers it, or **In front** with no HTTPS site;
+* a router that does not forward a served port, or an old IPv6 address that is still published;
 * dynamic DNS on a wildcard name, a port forwarded to itself, `0.0.0.0` used as a target;
 * an app that does not answer, or a stopped (or not boot-started) background process.
 

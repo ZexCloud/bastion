@@ -89,6 +89,8 @@ pub fn has_work(cfg: &Config) -> bool {
     cfg.ddns.entries.iter().any(|e| e.enabled)
         || cfg.certs.iter().any(|c| c.enabled)
         || crate::sites::has_sites(cfg)
+        // routers forget what they were asked
+        || cfg.router.on()
         // something has to close them when their time is over
         || cfg.ports.iter().any(|e| e.active() && e.until != 0)
 }
@@ -136,6 +138,22 @@ pub fn tick(h: &Home) {
                             s.message
                         );
                     }
+                }
+            }
+            if crate::router::due(h, &cfg) {
+                let before = crate::router::load_state(h);
+                match crate::router::sync(h) {
+                    // only news
+                    Ok(s) if s.rows != before.rows || s.message != before.message => {
+                        for r in &s.rows {
+                            println!("{} router {} ({}): {}", stamp(), r.key, r.name, r.text);
+                        }
+                        if !s.message.is_empty() {
+                            println!("{} router: {}", stamp(), s.message);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => println!("{} router: {e:#}", stamp()),
                 }
             }
             let mut issued = false;

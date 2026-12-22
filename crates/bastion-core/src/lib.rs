@@ -24,6 +24,7 @@ pub mod paths;
 pub mod ports;
 pub mod proxy;
 pub mod records;
+pub mod router;
 pub mod selfupdate;
 pub mod service;
 pub mod sites;

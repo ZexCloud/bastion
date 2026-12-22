@@ -297,3 +297,48 @@ pub fn delete_zone(p: &Provider, id: u64) -> Result<()> {
     call(token(p)?, "DELETE", &format!("/zones/{id}"), None)?;
     Ok(())
 }
+
+/// An IPv6 address a dynv6 zone still answers with for its own name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stray {
+    pub zone: Zone,
+    /// `None` = the zone's own prefix, otherwise the AAAA record's number
+    pub record: Option<u64>,
+    pub data: String,
+}
+
+/// What makes `zone` answer over IPv6: its prefix and the AAAA records of the bare name.
+pub fn published_v6(p: &Provider, zone: &str) -> Result<Vec<Stray>> {
+    let Some(z) = zones(p)?
+        .into_iter()
+        .find(|z| z.name.eq_ignore_ascii_case(zone))
+    else {
+        return Ok(vec![]);
+    };
+    let mut out = vec![];
+    if !z.ipv6_prefix.is_empty() {
+        out.push(Stray {
+            zone: z.clone(),
+            record: None,
+            data: z.ipv6_prefix.clone(),
+        });
+    }
+    for r in records(p, z.id)? {
+        if r.typ == "AAAA" && matches!(r.name.as_str(), "" | "@") {
+            out.push(Stray {
+                zone: z.clone(),
+                record: Some(r.id),
+                data: r.data,
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub fn remove_stray(p: &Provider, s: &Stray) -> Result<()> {
+    match s.record {
+        Some(id) => delete(p, s.zone.id, id),
+        // the API ignores an emptied prefix; only the update address takes it away
+        None => crate::dnsprov::dynv6_clear_prefix(token(p)?, &s.zone.name),
+    }
+}

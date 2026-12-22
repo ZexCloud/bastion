@@ -86,9 +86,11 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                 ),
                 step(
                     "Forward the ports on your router",
-                    None,
-                    None,
-                    "Forward TCP 80 and TCP/UDP 443 to this machine's LAN address (Overview tab). Once for all sites.\nBehind carrier-grade NAT this is not possible; then only visitors with IPv6 can reach you.",
+                    c.router
+                        .on()
+                        .then(|| bastion_core::router::load_state(h).all_ok()),
+                    net(NetTab::Ports),
+                    "On the Ports tab press u, then a: Bastion asks the router to do it and keeps it that way.\nIf your router has no UPnP: in its settings forward TCP 80 and 443 to this machine's LAN address (Overview tab). Once for all sites.\nBehind carrier-grade NAT this is not possible; then only visitors with IPv6 can reach you.",
                 ),
                 step(
                     "Wait for the certificate",
@@ -144,9 +146,11 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                 ),
                 step(
                     "Forward the ports on your router",
-                    None,
-                    None,
-                    "In your router's settings, forward TCP 80 and TCP/UDP 443 to this machine's LAN address (shown on the Overview tab).\nBehind carrier-grade NAT this is not possible; then only visitors with IPv6 can reach you.",
+                    c.router
+                        .on()
+                        .then(|| bastion_core::router::load_state(h).all_ok()),
+                    net(NetTab::Ports),
+                    "On the Ports tab press u, then a: Bastion asks the router to do it and keeps it that way.\nIf your router has no UPnP: in its settings forward TCP 80 and 443 to this machine's LAN address (shown on the Overview tab).\nBehind carrier-grade NAT this is not possible; then only visitors with IPv6 can reach you.",
                 ),
                 step(
                     "Wait for the certificate",
@@ -186,9 +190,11 @@ fn steps(app: &App, lesson: usize) -> Vec<Step> {
                 ),
                 step(
                     "Forward it on your router",
-                    None,
-                    None,
-                    "Forward the same public port (TCP or UDP) to this machine.",
+                    c.router
+                        .on()
+                        .then(|| bastion_core::router::load_state(h).all_ok()),
+                    net(NetTab::Ports),
+                    "On the Ports tab press u, then a. Without UPnP, in the router's settings: forward the same public port (TCP or UDP) to this machine.",
                 ),
             ]
         }
