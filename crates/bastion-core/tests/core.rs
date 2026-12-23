@@ -1827,3 +1827,63 @@ fn domain_proofs_are_read_as_sites_show_them() {
     assert_eq!(old[0].data, "fluxer-verification=old");
     assert!(outdated(&have, "", "google-site-verification=b").is_empty());
 }
+
+#[test]
+fn file_lists_and_names_are_safe() {
+    use bastion_core::files::{Tally, check_name, free_name, local_path, parse_list};
+    let r = |href: &str, dir: bool, size: u64| {
+        format!(
+            "<D:response><D:href>{href}</D:href><D:propstat><D:prop><D:resourcetype>{}</D:resourcetype><D:getcontentlength>{size}</D:getcontentlength></D:prop></D:propstat></D:response>",
+            if dir { "<D:collection/>" } else { "" }
+        )
+    };
+    let xml = format!(
+        "<D:multistatus>{}{}{}{}{}{}{}</D:multistatus>",
+        // the folder itself, written differently from how it was asked for
+        r("/dav/file/anna@example.org/My%20docs/", true, 0),
+        r(
+            "/dav/file/anna%40example.org/My%20docs/b%C3%BCrig.txt",
+            false,
+            5
+        ),
+        r("/dav/file/anna%40example.org/My%20docs/Zoo/", true, 0),
+        r("/dav/file/anna%40example.org/My%20docs/a&amp;b", false, 1),
+        r(
+            "/dav/file/anna%40example.org/My%20docs/..%2F..%2Fetc%2Fpasswd",
+            false,
+            1
+        ),
+        r("/dav/file/anna%40example.org/My%20docs/%2E%2E", true, 1),
+        r("/dav/file/anna%40example.org/My%20docs/x%1B%5B2J", false, 1),
+    );
+    let v = parse_list(&xml, "/dav/file/anna%40example.org/My%20docs/");
+    let names: Vec<(&str, bool, u64)> =
+        v.iter().map(|i| (i.name.as_str(), i.dir, i.size)).collect();
+    assert_eq!(
+        names,
+        [("Zoo", true, 0), ("a&b", false, 1), ("bürig.txt", false, 5)]
+    );
+    for bad in ["", ".", "..", "a/b", "a\nb"] {
+        assert!(check_name(bad).is_err(), "{bad:?}");
+    }
+    assert_eq!(free_name("a.txt", |_| false), "a.txt");
+    assert_eq!(free_name("a.txt", |n| n != "a (3).txt"), "a (3).txt");
+    assert_eq!(free_name(".env", |n| n == ".env"), ".env (2)");
+    assert!(local_path("photos").is_err() && local_path("/x").is_ok());
+    let t = Tally {
+        files: 1,
+        bytes: 10,
+        failed: vec!["b: no".into(), "c: no".into()],
+    };
+    assert!(
+        t.say("copied")
+            .unwrap_err()
+            .to_string()
+            .contains("not b: no, and 1 more")
+    );
+
+    use bastion_core::stalwart::file_limit;
+    assert_eq!(file_limit(892 << 20) >> 20, 74);
+    assert_eq!(file_limit(100 << 20) >> 20, 25);
+    assert_eq!(file_limit(64 << 30) >> 20, 1024);
+}

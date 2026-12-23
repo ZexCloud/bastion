@@ -800,7 +800,9 @@ fn put_back(
         // its password for Bastion is the one of that time
         cfg.stalwart = old.stalwart.clone();
         // ports and records are looked at anew
-        let _ = std::fs::remove_file(h.root.join("stalwart/visitors"));
+        for n in ["visitors", "max-file"] {
+            let _ = std::fs::remove_file(h.root.join("stalwart").join(n));
+        }
         crate::mailout::forget(h);
     }
     if want.contains(&Part::Git) {

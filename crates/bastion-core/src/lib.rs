@@ -13,6 +13,7 @@ pub mod daemon;
 pub mod ddns;
 pub mod dns;
 pub mod dnsprov;
+pub mod files;
 pub mod filter;
 pub mod girust;
 pub mod groups;

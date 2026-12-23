@@ -61,7 +61,7 @@ impl Module {
     pub fn ready(self) -> bool {
         matches!(
             self,
-            Self::Networking | Self::Terminal | Self::Mail | Self::Git
+            Self::Networking | Self::Terminal | Self::Mail | Self::Files | Self::Git
         )
     }
 }
@@ -125,6 +125,14 @@ pub enum FormId {
     GitSetup,
     GitPromote,
     MailSetup,
+    NewFolder,
+    PutFile,
+    GetFile(Box<bastion_core::files::Item>),
+    /// the old name
+    RenameFile(String),
+    FileLimit,
+    /// the account's id
+    Quota(String),
     BackupSettings,
     /// which backup
     Restore(std::path::PathBuf),
@@ -169,6 +177,7 @@ pub enum Action {
     CertOff(usize),
     DeletePort(usize),
     DeleteMailAccount(String),
+    DeleteFile(String),
     /// mail with the outside world on or off
     MailSwitch(bool),
     Restore(
@@ -242,6 +251,7 @@ pub struct App {
     pub git_inst: Option<bastion_core::girust::Instance>,
     pub git_polled: Instant,
     pub mail: crate::mail::MailView,
+    pub files: crate::files::FilesView,
     pub iface_grep: bastion_core::filter::Grep,
     pub tunnels: Vec<bastion_core::tunnels::Tunnel>,
     pub tunnels_polled: Instant,
@@ -313,6 +323,12 @@ pub enum Job {
         ok: bool,
         text: String,
     },
+    /// a folder of an account, and what to say about what was done in it
+    Files(
+        bastion_core::files::Place,
+        Result<Vec<bastion_core::files::Item>, String>,
+        Option<Result<String, String>>,
+    ),
     /// Stalwart was set up: the settings to keep
     MailReady(Box<bastion_core::stalwart::StalwartConfig>),
     /// its accounts (`msg` = what to tell the user)
@@ -377,6 +393,7 @@ impl App {
             sel_tunnel: 0,
             git_polled: Instant::now() - std::time::Duration::from_secs(60),
             mail: Default::default(),
+            files: Default::default(),
             ifaces: vec![],
             rates: HashMap::new(),
             hist: HashMap::new(),
@@ -584,6 +601,7 @@ impl App {
                     }
                 },
                 Job::Zones { .. } | Job::Recs { .. } => {}
+                Job::Files(at, r, msg) => crate::files::loaded(self, at, r, msg),
                 Job::MailReady(c) => crate::mail::ready(self, *c),
                 Job::MailAccounts(r, msg) => crate::mail::loaded(self, r, msg),
                 Job::Provisioned { changes, ok, text } => {
@@ -638,6 +656,9 @@ impl App {
         }
         if self.module == Module::Mail && self.modal_is_none() {
             crate::mail::autoload(self);
+        }
+        if self.module == Module::Files && self.modal_is_none() {
+            crate::files::autoload(self);
         }
         if self.last_sample.elapsed().as_millis() >= 1000 {
             self.sample();
@@ -915,6 +936,7 @@ impl App {
             Module::Networking => net::key(self, k),
             Module::Git => crate::git::key(self, k),
             Module::Mail => crate::mail::key(self, k),
+            Module::Files => crate::files::key(self, k),
             _ => {}
         }
     }
@@ -996,6 +1018,7 @@ impl App {
             Module::Networking => net::draw(self, f, cols[1]),
             Module::Git => crate::git::draw(self, f, cols[1]),
             Module::Mail => crate::mail::draw(self, f, cols[1]),
+            Module::Files => crate::files::draw(self, f, cols[1]),
             Module::Terminal => {
                 let c = self.cfg.clone();
                 self.terms.draw(f, cols[1], &c)
@@ -1329,14 +1352,6 @@ impl ratatui::widgets::Widget for Block0 {
 
 fn planned(f: &mut Frame, r: Rect, m: Module) {
     let (what, bullets): (&str, &[&str]) = match m {
-        Module::Files => (
-            "Files & storage",
-            &[
-                "Stalwart file storage browser",
-                "backups and snapshots",
-                "disk usage at a glance",
-            ],
-        ),
         Module::Containers => (
             "Container images for anything else",
             &[

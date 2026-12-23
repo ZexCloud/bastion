@@ -397,7 +397,7 @@ fn tidy(s: &str) -> String {
 }
 
 /// Contents of every `<name>` element (any namespace prefix), in order. Enough for UPnP's flat XML.
-fn elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
+pub(crate) fn elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
     let mut out = vec![];
     let mut at = 0;
     while let Some(i) = xml[at..].find('<') {
@@ -418,7 +418,7 @@ fn elements<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
     out
 }
 
-fn element(xml: &str, name: &str) -> Option<String> {
+pub(crate) fn element(xml: &str, name: &str) -> Option<String> {
     elements(xml, name)
         .first()
         .map(|s| unescape(s.trim()))

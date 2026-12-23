@@ -39,6 +39,8 @@ pub struct StalwartConfig {
     pub secret: String,
     /// mail with the outside world
     pub mail: bool,
+    /// largest file in MiB; 0 = as much as this machine's memory allows
+    pub max_file_mb: u64,
     pub mail_ports: crate::mailout::MailPorts,
 }
 
@@ -50,6 +52,7 @@ impl Default for StalwartConfig {
             port: 8920,
             secret: String::new(),
             mail: false,
+            max_file_mb: 0,
             mail_ports: Default::default(),
         }
     }
@@ -63,7 +66,14 @@ pub struct Account {
     pub name: String,
     /// bytes
     pub used: u64,
+    /// the most it may use, 0 = no limit
+    pub quota: u64,
     pub admin: bool,
+}
+
+/// A twelfth of the memory, so that an upload takes a third at most; 25 MiB to 1 GiB.
+pub fn file_limit(ram: u64) -> u64 {
+    (ram / 12).clamp(25 << 20, 1 << 30)
 }
 
 fn random(n: usize) -> String {
@@ -184,6 +194,34 @@ impl StalwartConfig {
 
     fn admin(&self) -> String {
         format!("{ADMIN}@{}", self.domain)
+    }
+
+    pub(crate) fn basic(&self) -> String {
+        format!(
+            "Basic {}",
+            B64.encode(format!("{}:{}", self.admin(), self.secret))
+        )
+    }
+
+    /// The largest file accepted, in bytes. Stalwart holds an upload in memory, four times over at
+    /// its worst, so its default is too small for photos and videos on a real server, and an
+    /// unlimited one would let a single video crash a small machine.
+    pub fn max_file(&self) -> u64 {
+        if self.max_file_mb > 0 {
+            return self.max_file_mb << 20;
+        }
+        let m = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        file_limit(crate::sysinfo::parse_meminfo(&m).0)
+    }
+
+    /// Space one account may use, in bytes; 0 = no limit.
+    pub fn set_quota(&self, id: &str, bytes: u64) -> Result<()> {
+        let q = if bytes == 0 {
+            json!({})
+        } else {
+            json!({"maxDiskQuota": bytes})
+        };
+        self.update(id, json!({"quotas": q}))
     }
 
     pub(crate) fn api(&self, calls: Value) -> Result<Vec<Value>> {
@@ -334,6 +372,7 @@ impl StalwartConfig {
                     email: a["emailAddress"].as_str()?.into(),
                     name: a["description"].as_str().unwrap_or("").into(),
                     used: a["usedDiskQuota"].as_u64().unwrap_or(0),
+                    quota: a["quotas"]["maxDiskQuota"].as_u64().unwrap_or(0),
                     admin: a["roles"]["@type"] == "Admin",
                 })
             })
@@ -421,6 +460,26 @@ impl StalwartConfig {
         }
         Ok(())
     }
+}
+
+/// Set the size limit for files. Does nothing when that is settled already.
+pub fn sync_files(h: &Home, cfg: &Config) -> Result<()> {
+    let c = &cfg.stalwart;
+    if !c.ready() || !matches!(Service::Stalwart.status(h), Status::Running(_)) {
+        return Ok(());
+    }
+    let note = h.root.join("stalwart").join("max-file");
+    let want = c.max_file().to_string();
+    if std::fs::read_to_string(&note).is_ok_and(|s| s == want) {
+        return Ok(());
+    }
+    c.wait()?;
+    c.api(json!([
+        ["x:FileStorage/set", {"update": {"singleton": {"maxSize": c.max_file()}}}, "0"],
+        ["x:Action/set", {"create": {"r": {"@type": "ReloadSettings"}}}, "1"],
+    ]))?;
+    std::fs::write(note, want)?;
+    Ok(())
 }
 
 /// Tell Stalwart where to find a visitor's address, for its rate limits and bans. The HTTP proxy

@@ -658,8 +658,9 @@ pub fn sync(h: &Home, cfg: &Config) -> (bool, Vec<String>) {
             }
         }
     }
-    if let Err(e) =
-        crate::stalwart::sync_visitors(h, cfg).and_then(|_| crate::mailout::sync(h, cfg))
+    if let Err(e) = crate::stalwart::sync_visitors(h, cfg)
+        .and_then(|_| crate::stalwart::sync_files(h, cfg))
+        .and_then(|_| crate::mailout::sync(h, cfg))
     {
         ok = false;
         out.push(format!("stalwart: {e:#}"));

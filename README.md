@@ -222,6 +222,19 @@ Your own calendars, contacts and files, on your own server, for yourself and who
 * **`v`** checks ports, certificate, records and whether other mail servers can be reached; `t` repeats that last test. For it Bastion opens a connection to Google's mail server on port 25 and reads its greeting, nothing is sent. **`o`** lists mail still to be delivered and why.
 * **Sending is direct, without a relay.** Many home connections block port 25 to the outside, and big providers put mail that comes straight from a home connection into spam or refuse it: such addresses are on public block lists, and usually have no matching reverse name. A refusal comes back to the sender's inbox with the reason. Receiving is not affected by that, only by a blocked port 25 towards you.
 
+## Files (F4)
+
+A file browser for the storage of the Mail & Cloud accounts, like a small cloud drive of your own. Pick an account with `Enter`, then:
+
+* `u` copies a file or folder of this server into the open folder, `g` copies one out to this server. Nothing is ever replaced: a second `photo.jpg` becomes `photo (2).jpg`.
+* `n` makes a folder, `e` renames or moves (`Papers/2026/letter.pdf` counts from the top), `d` deletes.
+* In the list of accounts, `L` limits how much space an account may use, mail included.
+* `c` shows how to open the same files on Windows, macOS, Linux and phones. Any app that speaks WebDAV works.
+
+**Largest file:** Stalwart keeps an upload in memory and needs about four times its size, so one big video could bring a small machine down. Bastion therefore sets the limit from the memory: 1/12 of it, at least 25 MiB and at most 1 GiB (about 74 MiB with 892 MB of memory). `l` changes it.
+
+Whoever runs the server can see all files in it; Bastion uses its administrator account for this screen.
+
 ## Proving that a domain is yours
 
 Fluxer, Discord and many other sites let you connect a domain to your profile, and first want proof that it is yours. Press `v` on the Zones tab and paste the **Host** and the **Value** the site shows; Bastion adds that TXT record at your DNS provider. Wait about a minute and press Verify there. A new try for the same site replaces the old text. Most sites look only once, but some check again later, so leave the record in place; `d` on the Zones tab removes it. From the shell: `bastion prove _fluxer.example.org fluxer-verification=...`

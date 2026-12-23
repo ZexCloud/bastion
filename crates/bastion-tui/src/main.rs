@@ -1,5 +1,6 @@
 mod app;
 mod backups;
+mod files;
 mod form;
 mod git;
 mod guide;

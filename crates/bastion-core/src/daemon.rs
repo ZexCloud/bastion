@@ -193,8 +193,9 @@ pub fn tick(h: &Home) {
                     }
                 }
             }
-            if let Err(e) =
-                crate::stalwart::sync_visitors(h, &cfg).and_then(|_| crate::mailout::tick(h, &cfg))
+            if let Err(e) = crate::stalwart::sync_visitors(h, &cfg)
+                .and_then(|_| crate::stalwart::sync_files(h, &cfg))
+                .and_then(|_| crate::mailout::tick(h, &cfg))
             {
                 println!("{} stalwart: {e:#}", stamp());
             }

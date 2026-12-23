@@ -18,7 +18,7 @@ impl Resp {
 }
 
 /// Quote a value for curl's `-K` config file.
-fn cq(s: &str) -> String {
+pub fn quote(s: &str) -> String {
     let mut o = String::from("\"");
     for c in s.chars() {
         match c {
@@ -45,6 +45,18 @@ pub fn request(
     request_h(method, url, headers, body, extra).map(|(r, _)| r)
 }
 
+/// `config` are more lines for curl's config, which win over ours. An answer written to a file
+/// (`output = ...`) leaves the body empty.
+pub fn request_with(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+    config: &str,
+) -> Result<Resp> {
+    run(method, url, headers, body, &["--noproxy", "*"], config).map(|(r, _)| r)
+}
+
 /// Like [`request`] but also returns the response headers (names lower-cased).
 pub fn request_h(
     method: &str,
@@ -53,17 +65,33 @@ pub fn request_h(
     body: Option<&str>,
     extra: &[&str],
 ) -> Result<(Resp, Vec<(String, String)>)> {
+    run(method, url, headers, body, extra, "")
+}
+
+fn run(
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Option<&str>,
+    extra: &[&str],
+    config: &str,
+) -> Result<(Resp, Vec<(String, String)>)> {
     let mut cfg = String::new();
     cfg.push_str("silent\nshow-error\nmax-time = 30\n");
-    cfg.push_str(&format!("url = {}\n", cq(url)));
-    cfg.push_str(&format!("request = {}\n", cq(method)));
+    cfg.push_str(&format!("url = {}\n", quote(url)));
+    cfg.push_str(&format!("request = {}\n", quote(method)));
     for (k, v) in headers {
-        cfg.push_str(&format!("header = {}\n", cq(&format!("{k}: {v}"))));
+        cfg.push_str(&format!("header = {}\n", quote(&format!("{k}: {v}"))));
     }
     if let Some(b) = body {
-        cfg.push_str(&format!("data = {}\n", cq(b)));
+        cfg.push_str(&format!("data = {}\n", quote(b)));
     }
-    cfg.push_str("include\nwrite-out = \"\\n%{http_code}\"\n");
+    // the headers would end up in the file, too
+    if !config.contains("output = ") {
+        cfg.push_str("include\n");
+    }
+    cfg.push_str("write-out = \"\\n%{http_code}\"\n");
+    cfg.push_str(config);
     let mut child = Command::new("curl")
         .args(["--config", "-"])
         // after the config, so that they win over it

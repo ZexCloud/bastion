@@ -48,6 +48,11 @@ pub fn autoload(app: &mut App) {
     }
 }
 
+/// Read the accounts again (also for the Files screen).
+pub fn reload(app: &mut App, msg: Option<String>) {
+    load(app, msg);
+}
+
 fn load(app: &mut App, msg: Option<String>) {
     app.mail.at = Some(Instant::now());
     let c = app.cfg.stalwart.clone();
@@ -65,6 +70,7 @@ pub fn loaded(app: &mut App, r: Result<Vec<Account>, String>, msg: Option<String
                 .sel
                 .select((!v.is_empty()).then(|| sel.min(v.len().saturating_sub(1))));
             app.mail.accounts = v;
+            crate::files::accounts_loaded(app);
             app.mail.error.clear();
             if let Some(m) = msg {
                 app.say(m, true);
