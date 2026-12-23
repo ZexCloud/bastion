@@ -138,6 +138,8 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::IfaceFilter => overview::submit_filter(app, form),
         FormId::ThemeColors => submit_theme_colors(app, form),
         FormId::GitSettings => crate::git::submit_settings(app, form),
+        FormId::BackupSettings => crate::backups::submit_settings(app, form),
+        FormId::Restore(p) => crate::backups::submit_restore(app, p, form),
         FormId::MailSetup => crate::mail::submit_setup(app, form),
         FormId::MailAccount => crate::mail::submit_account(app, form),
         FormId::MailPassword(id) => crate::mail::submit_password(app, id, form),
@@ -220,6 +222,7 @@ pub fn run_action(app: &mut App, a: Action) {
                 ports::apply(app, "closed");
             }
         }
+        Action::Restore(set, want) => crate::backups::restore(app, *set, want),
         Action::MailSwitch(on) => crate::mail::switch(app, on),
         Action::DeleteMailAccount(id) => crate::mail::delete(app, id),
         Action::DeleteRemoteRec(i) => zones::delete_record(app, i),

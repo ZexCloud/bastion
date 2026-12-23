@@ -123,6 +123,7 @@ pub fn has_work(cfg: &Config) -> bool {
         // routers forget what they were asked
         || cfg.router.on()
         || cfg.stalwart.ready()
+        || cfg.backup.on()
         // something has to close them when their time is over
         || cfg.ports.iter().any(|e| e.active() && e.until != 0)
 }
@@ -307,6 +308,14 @@ pub fn run(h: &Home) -> Result<()> {
     println!("{} daemon started (pid {})", stamp(), std::process::id());
     let home = h.clone();
     std::thread::spawn(move || serve_sites(&home));
+    // on its own, as a large one takes a while
+    let home = h.clone();
+    std::thread::spawn(move || {
+        loop {
+            crate::backup::tick(&home);
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    });
     // an update may have changed how the proxy's settings are written
     if matches!(Service::Rpxy.status(h), Status::Running(_))
         && let Ok(cfg) = Config::load(h)

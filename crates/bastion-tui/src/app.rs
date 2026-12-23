@@ -125,6 +125,9 @@ pub enum FormId {
     GitSetup,
     GitPromote,
     MailSetup,
+    BackupSettings,
+    /// which backup
+    Restore(std::path::PathBuf),
     MailAccount,
     /// the account's id
     MailPassword(String),
@@ -166,6 +169,10 @@ pub enum Action {
     DeleteMailAccount(String),
     /// mail with the outside world on or off
     MailSwitch(bool),
+    Restore(
+        Box<bastion_core::backup::Set>,
+        Vec<bastion_core::backup::Part>,
+    ),
     DeleteRemoteRec(usize),
     DeleteRemoteZone(usize),
     SelfUpdate(Box<bastion_core::selfupdate::Update>),
@@ -184,6 +191,8 @@ pub enum Modal {
     Health(usize),
     /// port forwarding on the router (`u` on the Ports tab)
     Router(usize),
+    /// backups (`B`), with the selected one
+    Backups(usize),
     /// which group to look at (`g`)
     Groups(usize),
     Text {
@@ -501,7 +510,12 @@ impl App {
         // an open form or question refers to entries by position: wait until it is closed
         if matches!(
             self.modal,
-            Modal::None | Modal::Health(_) | Modal::Router(_) | Modal::Guide | Modal::Text { .. }
+            Modal::None
+                | Modal::Health(_)
+                | Modal::Backups(_)
+                | Modal::Router(_)
+                | Modal::Guide
+                | Modal::Text { .. }
         ) {
             self.sync_settings(false);
         }
@@ -742,6 +756,10 @@ impl App {
                 crate::health::key(self, sel, k);
                 return;
             }
+            Modal::Backups(sel) => {
+                crate::backups::key(self, sel, k);
+                return;
+            }
             Modal::Router(sel) => {
                 net::router::key(self, sel, k);
                 return;
@@ -863,6 +881,10 @@ impl App {
             }
             KeyCode::Char('!') => {
                 crate::health::open(self);
+                return;
+            }
+            KeyCode::Char('B') => {
+                crate::backups::open(self);
                 return;
             }
             KeyCode::Char('U') => {
@@ -1027,6 +1049,7 @@ impl App {
             Modal::Form(_, form) => form.render(f, area),
             Modal::Guide => crate::guide::draw(self, f, area),
             Modal::Health(sel) => crate::health::draw(self, f, area, *sel),
+            Modal::Backups(sel) => crate::backups::draw(self, f, area, *sel),
             Modal::Router(sel) => net::router::draw(self, f, area, *sel),
             Modal::Groups(sel) => net::groups::draw_modal(self, f, area, *sel),
             Modal::Confirm(t, _) => {
@@ -1271,6 +1294,7 @@ impl App {
             let mut h = vec![
                 ("?", "guide"),
                 ("!", "health"),
+                ("B", "backups"),
                 ("F1-F6", "goals"),
                 ("Tab/⇧Tab", "goal"),
                 ("T", "theme"),

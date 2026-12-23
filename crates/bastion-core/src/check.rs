@@ -59,6 +59,8 @@ pub enum Fix {
     },
     /// stop all background processes but one
     OneDaemon,
+    /// a backup every night, and one now
+    BackupOn,
 }
 
 impl Fix {
@@ -76,6 +78,7 @@ impl Fix {
             Self::RouterOn => "let Bastion open them on the router (UPnP)".into(),
             Self::V6Auto { .. } => "let Bastion decide: IPv6 only when visitors can use it".into(),
             Self::OneDaemon => "keep only one".into(),
+            Self::BackupOn => "back up every night, starting now".into(),
             Self::ClearV6 { .. } => "remove the old IPv6 address".into(),
             Self::InstallService => "start Bastion at every boot (asks for sudo once)".into(),
         }
@@ -396,6 +399,18 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
             .map(|p| issue(p, None)),
     );
 
+    out.extend(
+        crate::backup::problems(h, cfg)
+            .into_iter()
+            .map(|p| issue(p, None)),
+    );
+    if cfg.backup.auto.is_none() && crate::backup::worth_it(h, cfg) {
+        out.push(issue(
+            "there are no backups: if this machine or its disk fails, your mail, files or repositories are gone",
+            Some(Fix::BackupOn),
+        ));
+    }
+
     out.extend(router_issues(h, cfg));
 
     let old: Vec<String> = crate::procs::windows(h)
@@ -542,6 +557,7 @@ pub fn apply(cfg: &mut Config, fix: &Fix) -> Result<()> {
             }
         }
         Fix::RouterOn => cfg.router.auto = Some(true),
+        Fix::BackupOn => cfg.backup.auto = Some(true),
         Fix::StartDaemon | Fix::InstallService | Fix::ClearV6 { .. } | Fix::OneDaemon => {}
         Fix::V6Auto { entry } => {
             cfg.ddns
@@ -564,6 +580,11 @@ pub fn after(h: &Home, cfg: &Config, fix: &Fix) -> Result<String> {
         Fix::StartDaemon => {
             crate::daemon::start(h)?;
             return Ok("background process started".into());
+        }
+        Fix::BackupOn => {
+            let m = crate::backup::run(h, cfg)?;
+            crate::daemon::start(h)?;
+            return Ok(m);
         }
         Fix::OneDaemon => {
             crate::daemon::stop(h)?;

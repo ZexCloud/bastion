@@ -55,6 +55,8 @@ pub struct Config {
     #[serde(default)]
     pub girust: GirustConfig,
     #[serde(default)]
+    pub backup: crate::backup::BackupConfig,
+    #[serde(default)]
     pub stalwart: crate::stalwart::StalwartConfig,
     #[serde(default)]
     pub ui: UiConfig,
@@ -322,6 +324,13 @@ impl Config {
         }
         self.base.set(mine);
         Ok(clash)
+    }
+
+    /// Write these settings over whatever is there (restoring a backup).
+    pub fn replace(mut self, home: &Home) -> Result<()> {
+        self.convert();
+        self.base = Base::default();
+        self.save(home).map(|_| ())
     }
 
     /// Same settings? (Whatever was read or written when.)

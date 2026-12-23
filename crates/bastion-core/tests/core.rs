@@ -1719,3 +1719,77 @@ fn a_waiting_message_says_why() {
     );
     assert_eq!(why(r#"{"@type":"Scheduled"}"#), "waiting for its next try");
 }
+
+#[test]
+fn backups_are_due_kept_and_found() {
+    use bastion_core::backup::{self, BackupConfig, Manifest, State};
+    let mut cfg = Config::default();
+    let st = |ok_at, tried| State {
+        ok_at,
+        tried,
+        ..Default::default()
+    };
+    let (day, now) = (86400, 1_000_000_000);
+    let due = |cfg: &Config, s: &State, hour| backup::due(cfg, s, now, hour);
+    assert!(!due(&cfg, &st(0, 0), 3), "not switched on");
+    cfg.backup.auto = Some(true);
+    assert!(due(&cfg, &st(0, 0), 12), "the first one at once");
+    assert!(due(&cfg, &st(now - day, now - day), 3));
+    assert!(!due(&cfg, &st(now - day, now - day), 4), "the wrong hour");
+    assert!(
+        due(&cfg, &st(now - 2 * day, now - 2 * day), 4),
+        "it was off at night"
+    );
+    assert!(!due(&cfg, &st(now - 3600, now - 3600), 3));
+    assert!(
+        !due(&cfg, &st(now - 2 * day, now - 60), 3),
+        "failed a minute ago"
+    );
+
+    let bad = |f: fn(&mut BackupConfig)| {
+        let mut b = BackupConfig::default();
+        f(&mut b);
+        b.validate().is_err()
+    };
+    assert!(bad(|b| b.keep = 0) && bad(|b| b.hour = 24) && bad(|b| b.folder = "x".into()));
+    assert!(bad(|b| b.copy_to = "/no/such/drive".into()));
+
+    // a real one, of the settings only, with nothing running
+    let h = Home {
+        root: std::env::temp_dir().join(format!("bastion-backup-{}", std::process::id())),
+    };
+    let _ = std::fs::remove_dir_all(&h.root);
+    // nothing for a background process to do
+    cfg.backup.auto = None;
+    cfg.backup.keep = 2;
+    cfg.proxy.listen_port = 8081;
+    cfg.save(&h).unwrap();
+    let dir = cfg.backup.folder(&h);
+    // an unfinished one and something else must never count, nor be removed as an old backup
+    for n in ["bastion-19990101-000000", "photos"] {
+        std::fs::create_dir_all(dir.join(n)).unwrap();
+    }
+    for t in [5, 6] {
+        let d = dir.join(format!("bastion-old-{t}"));
+        std::fs::create_dir_all(&d).unwrap();
+        let m = Manifest {
+            time: t,
+            version: String::new(),
+            parts: vec![],
+            bytes: 0,
+        };
+        std::fs::write(d.join("backup.json"), serde_json::to_string(&m).unwrap()).unwrap();
+    }
+    backup::run(&h, &cfg).unwrap();
+    let v = backup::list(&dir);
+    assert_eq!(v.len(), 2);
+    assert_eq!(v[1].name, "bastion-old-6");
+    assert!(dir.join("photos").exists() && dir.join("bastion-19990101-000000").exists());
+
+    cfg.proxy.listen_port = 9999;
+    cfg.save(&h).unwrap();
+    backup::restore(&h, &v[0], &[backup::Part::Settings]).unwrap();
+    assert_eq!(Config::load(&h).unwrap().proxy.listen_port, 8081);
+    assert!(backup::restore(&h, &v[0], &[backup::Part::Git]).is_err());
+    let _ = std::fs::remove_dir_all(&h.root);
+}

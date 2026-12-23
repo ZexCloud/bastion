@@ -93,6 +93,16 @@ fn turn(h: &Home) -> Result<std::fs::File> {
     Ok(f)
 }
 
+/// The server's database was replaced (a restore): look at everything anew.
+pub fn forget(h: &Home) {
+    if let Ok(_turn) = turn(h) {
+        let mut st = load_state(h);
+        st.applied.clear();
+        st.dns_at = 0;
+        let _ = save_state(h, &st);
+    }
+}
+
 /// The name in the MX record. It must have an address of its own; with dynv6 only the zone itself
 /// has one, and `cloud.zone` is an alias, which MX records must not point to.
 pub fn mx_host(cfg: &Config) -> String {

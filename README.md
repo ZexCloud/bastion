@@ -222,6 +222,18 @@ Your own calendars, contacts and files, on your own server, for yourself and who
 * **`v`** checks ports, certificate, records and whether other mail servers can be reached; `t` repeats that last test. For it Bastion opens a connection to Google's mail server on port 25 and reads its greeting, nothing is sent. **`o`** lists mail still to be delivered and why.
 * **Sending is direct, without a relay.** Many home connections block port 25 to the outside, and big providers put mail that comes straight from a home connection into spam or refuse it: such addresses are on public block lists, and usually have no matching reverse name. A refusal comes back to the sender's inbox with the reason. Receiving is not affected by that, only by a blocked port 25 towards you.
 
+## Backups: `B`
+
+`B` anywhere shows the backups. `a` makes one every night (the first at once), `b` makes one now, `Enter` brings one back, `p` holds the settings.
+
+* **What is in it:** Bastion's settings and certificates, the sites hosted here, everything in Mail & Cloud, and the git server. Not included: WireGuard's running state, apps you run yourself behind the proxy, and the server's operating system. Everything keeps running meanwhile; Stalwart and girust make consistent copies of themselves.
+* **Where:** one folder per backup in `~/.bastion/backups`; the last 7 are kept. That does not help when the disk fails, so set **Second copy** to a folder on another disk, e.g. a USB drive. When the drive is not connected, Bastion says so instead of writing somewhere else.
+* **Bringing back:** choose everything or one part. Nothing is deleted: what was there is moved to `~/.bastion/before-restore-...`, and moved back if the restore fails. Remove that folder when all is well.
+* **On a new machine:** install Bastion, connect the drive and run `bastion backup restore /mnt/usb/bastion/bastion-20261223-030000`. Stalwart and girust are downloaded if needed. Folders of sites outside Bastion's own go back to where they were. The name's DNS follows by itself, the router ports too if Bastion looks after them.
+* **Keep it safe:** backups hold passwords, private keys and mail, and are not encrypted.
+
+From the shell: `bastion backup now | list | on | off`, `bastion backup restore NAME [--only settings|sites|cloud|git]`.
+
 ## Host your own site: `n`
 
 On the Ports tab press `n`, type a name (`hello.example.org`) and, if you like, a heading and some text. Bastion makes a folder with a first page and serves it; the name, HTTPS and the on/off switch work as for any other row. You need no web server.

@@ -1,4 +1,5 @@
 mod app;
+mod backups;
 mod form;
 mod git;
 mod guide;
@@ -88,6 +89,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<PortsCmd>,
     },
+    /// Backups of settings, sites, Mail & Cloud and the git server
+    Backup {
+        #[command(subcommand)]
+        action: Option<BackupCmd>,
+    },
     /// Port forwarding on the home router over UPnP: show it, switch it on or off
     Router {
         #[command(subcommand)]
@@ -106,6 +112,25 @@ enum PortsCmd {
     List,
     /// Start, reload and stop proxies so they match the entries
     Sync,
+}
+
+#[derive(Subcommand)]
+enum BackupCmd {
+    /// Make one now
+    Now,
+    /// Show the ones there are (default)
+    List,
+    /// Bring back a backup: its folder, or its name from the list
+    Restore {
+        backup: String,
+        /// only one part: settings | sites | cloud | git
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// Make one every night
+    On,
+    /// No more nightly ones
+    Off,
 }
 
 #[derive(Subcommand)]
@@ -447,6 +472,69 @@ fn main() -> Result<()> {
             }
             for l in d {
                 println!("{l}");
+            }
+            Ok(())
+        }
+        Some(Cmd::Backup { action }) => {
+            use bastion_core::backup::{self, Part};
+            let folder = cfg.backup.folder(&home);
+            match action {
+                Some(BackupCmd::Now) => println!("{}", backup::run(&home, &cfg)?),
+                Some(BackupCmd::On) => {
+                    cfg.backup.auto = Some(true);
+                    cfg.save(&home)?;
+                    bastion_core::daemon::start(&home)?;
+                    println!("every night at {}:00", cfg.backup.hour);
+                }
+                Some(BackupCmd::Off) => {
+                    cfg.backup.auto = Some(false);
+                    cfg.save(&home)?;
+                    println!("off; the backups there are stay");
+                }
+                Some(BackupCmd::Restore { backup, only }) => {
+                    // a full path works on a new machine, too
+                    let path = if backup.contains('/') {
+                        std::fs::canonicalize(&backup)?
+                    } else {
+                        folder.join(&backup)
+                    };
+                    let set = path
+                        .parent()
+                        .map(backup::list)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .find(|s| s.path == path)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("{} is not a finished backup", path.display())
+                        })?;
+                    let want = match only {
+                        None => set.info.parts.clone(),
+                        Some(o) => {
+                            vec![Part::ALL.into_iter().find(|p| p.id() == o).ok_or_else(|| {
+                                anyhow::anyhow!("--only takes settings, sites, cloud or git")
+                            })?]
+                        }
+                    };
+                    println!("{}", backup::restore(&home, &set, &want)?);
+                }
+                None | Some(BackupCmd::List) => {
+                    println!(
+                        "every night: {}",
+                        if cfg.backup.on() { "on" } else { "off" }
+                    );
+                    for s in backup::list(&folder) {
+                        let what: Vec<&str> = s.info.parts.iter().map(|p| p.id()).collect();
+                        println!(
+                            "{}  {:<10} {}",
+                            s.name,
+                            bastion_core::netinfo::human_bytes(s.info.bytes),
+                            what.join(" ")
+                        );
+                    }
+                    for p in backup::problems(&home, &cfg) {
+                        println!("! {p}");
+                    }
+                }
             }
             Ok(())
         }

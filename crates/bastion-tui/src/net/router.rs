@@ -129,6 +129,14 @@ pub fn draw(app: &App, f: &mut Frame, area: Rect, sel: usize) {
             "  Visitors arrive at your router first. Forwarding sends them on to this machine.",
             dim(),
         )),
+        Line::from(Span::styled(
+            if app.cfg.stalwart.ready() && !app.cfg.stalwart.mail {
+                "  This list fills itself with every port in use. Mail ports appear once mail is on (F3, m)."
+            } else {
+                "  This list fills itself with every port in use; there is nothing to add by hand."
+            },
+            dim(),
+        )),
         Line::raw(""),
     ];
     if app.busy.is_some() {
