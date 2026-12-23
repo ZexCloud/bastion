@@ -64,6 +64,13 @@ enum Cmd {
     },
     /// One pass of everything due (dynamic DNS, certificate renewal), then exit; for a systemd timer or cron
     Tick,
+    /// Show a site (Fluxer, Discord...) that a domain is yours: adds the TXT record it asks for
+    Prove {
+        /// e.g. _fluxer.example.org
+        host: String,
+        /// e.g. fluxer-verification=...
+        value: String,
+    },
     /// Certificates (DNS-01, wildcards)
     Cert {
         #[command(subcommand)]
@@ -568,6 +575,21 @@ fn main() -> Result<()> {
             if change && !router::problems(&st, cfg.router.on()).is_empty() {
                 std::process::exit(1);
             }
+            Ok(())
+        }
+        Some(Cmd::Prove { host, value }) => {
+            use bastion_core::proof;
+            let domain = cfg
+                .ddns
+                .entries
+                .first()
+                .map(|e| e.host.clone())
+                .unwrap_or_default();
+            let host = proof::host(&host, &domain)?;
+            println!(
+                "{host}: {}",
+                proof::add(&cfg, &host, &proof::value(&value)?)?
+            );
             Ok(())
         }
         Some(Cmd::Tick) => {

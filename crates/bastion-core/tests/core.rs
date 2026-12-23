@@ -1793,3 +1793,37 @@ fn backups_are_due_kept_and_found() {
     assert!(backup::restore(&h, &v[0], &[backup::Part::Git]).is_err());
     let _ = std::fs::remove_dir_all(&h.root);
 }
+
+#[test]
+fn domain_proofs_are_read_as_sites_show_them() {
+    use bastion_core::{
+        proof::{host, outdated, value},
+        records::Rec,
+    };
+    let h = |t: &str| host(t, "example.org").unwrap();
+    assert_eq!(h("_fluxer.example.org"), "_fluxer.example.org");
+    assert_eq!(h(" _Discord.example.org. "), "_discord.example.org");
+    assert_eq!(h("_discord"), "_discord.example.org");
+    assert_eq!(h("@"), "example.org");
+    assert_eq!(h("https://example.org/x"), "example.org");
+    assert!(host("_x", "").is_err() && host("a b.org", "").is_err());
+    assert_eq!(value(" \"dh=abc\" ").unwrap(), "dh=abc");
+    assert!(value("").is_err() && value("a\nb").is_err());
+
+    let rec = |typ: &str, name: &str, data: &str| Rec {
+        typ: typ.into(),
+        name: name.into(),
+        data: data.into(),
+        ..Default::default()
+    };
+    let have = [
+        rec("TXT", "_fluxer", "fluxer-verification=old"),
+        rec("TXT", "_fluxer", "fluxer-verification=new"),
+        rec("TXT", "_fluxer", "other=1"),
+        rec("TXT", "", "google-site-verification=a"),
+    ];
+    let old = outdated(&have, "_fluxer", "fluxer-verification=new");
+    assert_eq!(old.len(), 1);
+    assert_eq!(old[0].data, "fluxer-verification=old");
+    assert!(outdated(&have, "", "google-site-verification=b").is_empty());
+}

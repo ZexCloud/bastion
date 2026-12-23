@@ -162,7 +162,10 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                     if accts.len() > 1 { "   [ ] switch account" } else { "" },
                     dim(),
                 ),
-                Span::styled("   r refresh", dim()),
+                Span::styled(
+                    "   r refresh   v prove to a site that a domain is yours (Fluxer, Discord...)",
+                    dim(),
+                ),
             ]),
             Line::from(Span::styled(
                 if zv.error.is_empty() {
@@ -297,6 +300,9 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
+    if k.code == KeyCode::Char('v') {
+        return open_proof(app);
+    }
     let accts = supported(app);
     if accts.is_empty() {
         return;
@@ -509,6 +515,66 @@ pub fn submit_zone(app: &mut App, f: &mut Form) -> Result<()> {
             .and_then(|_| records::zones(&p))
             .map_err(|e| format!("{e:#}")),
         msg: Some("zone created".into()),
+    });
+    Ok(())
+}
+
+/// The domain a bare `_fluxer` belongs to.
+fn proof_domain(app: &App) -> String {
+    cur_zone(app)
+        .map(|z| z.name.clone())
+        .or_else(|| {
+            app.cfg
+                .ddns
+                .entries
+                .iter()
+                .find(|e| e.enabled)
+                .map(|e| e.host.clone())
+        })
+        .unwrap_or_default()
+}
+
+fn open_proof(app: &mut App) {
+    if app.cfg.dns_accounts.is_empty() {
+        return app.say("connect your DNS first: Ports tab, D", false);
+    }
+    app.modal = Modal::Form(
+        FormId::Proof,
+        Form::new(
+            "Prove that a domain is yours",
+            vec![
+                Field::text(
+                    "Host",
+                    "",
+                    "copy it from the site, e.g. _fluxer.example.org or _discord",
+                ),
+                Field::text(
+                    "Value",
+                    "",
+                    "copy it from the site, e.g. fluxer-verification=979b... or dh=...",
+                ),
+            ],
+        ),
+    );
+}
+
+pub fn submit_proof(app: &mut App, f: &mut Form) -> Result<()> {
+    need(app.busy.is_none(), "busy, try again in a moment")?;
+    // pasted into the wrong fields: only the value has a '='
+    let (a, b) = (f.get(0).to_string(), f.get(1).to_string());
+    let (a, b) = if a.contains('=') && !b.contains('=') {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let host = bastion_core::proof::host(&a, &proof_domain(app))?;
+    let value = bastion_core::proof::value(&b)?;
+    let cfg = app.cfg.clone();
+    // the list is out of date afterwards
+    app.zv.rec_zone = None;
+    app.spawn("adding the record", move || {
+        let m = bastion_core::proof::add(&cfg, &host, &value)?;
+        Ok(format!("{host}: {m}"))
     });
     Ok(())
 }

@@ -25,6 +25,7 @@ pub mod netinfo;
 pub mod paths;
 pub mod ports;
 pub mod procs;
+pub mod proof;
 pub mod proxy;
 pub mod records;
 pub mod router;

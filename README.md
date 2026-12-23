@@ -222,6 +222,10 @@ Your own calendars, contacts and files, on your own server, for yourself and who
 * **`v`** checks ports, certificate, records and whether other mail servers can be reached; `t` repeats that last test. For it Bastion opens a connection to Google's mail server on port 25 and reads its greeting, nothing is sent. **`o`** lists mail still to be delivered and why.
 * **Sending is direct, without a relay.** Many home connections block port 25 to the outside, and big providers put mail that comes straight from a home connection into spam or refuse it: such addresses are on public block lists, and usually have no matching reverse name. A refusal comes back to the sender's inbox with the reason. Receiving is not affected by that, only by a blocked port 25 towards you.
 
+## Proving that a domain is yours
+
+Fluxer, Discord and many other sites let you connect a domain to your profile, and first want proof that it is yours. Press `v` on the Zones tab and paste the **Host** and the **Value** the site shows; Bastion adds that TXT record at your DNS provider. Wait about a minute and press Verify there. A new try for the same site replaces the old text. Most sites look only once, but some check again later, so leave the record in place; `d` on the Zones tab removes it. From the shell: `bastion prove _fluxer.example.org fluxer-verification=...`
+
 ## Backups: `B`
 
 `B` anywhere shows the backups. `a` makes one every night (the first at once), `b` makes one now, `Enter` brings one back, `p` holds the settings.

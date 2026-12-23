@@ -146,6 +146,8 @@ pub enum FormId {
     Sudo(Box<bastion_core::selfupdate::Update>),
     RemoteRec(Option<usize>),
     RemoteZone,
+    /// a text record that shows a domain is ours
+    Proof,
     /// what to open afterwards: `true` = host a site, `false` = open a port
     ConnectDns(Option<bool>),
     SudoPorts,

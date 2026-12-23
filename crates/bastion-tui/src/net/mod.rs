@@ -126,6 +126,7 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::Updates => crate::updates::submit(app, form),
         FormId::Sudo(u) => crate::updates::submit_password(app, u, form),
         FormId::RemoteRec(i) => zones::submit_record(app, *i, form),
+        FormId::Proof => zones::submit_proof(app, form),
         FormId::RemoteZone => zones::submit_zone(app, form),
         FormId::ConnectDns(then_add) => ports::submit_connect(app, *then_add, form),
         FormId::SudoService => crate::updates::submit_service(app, form),
