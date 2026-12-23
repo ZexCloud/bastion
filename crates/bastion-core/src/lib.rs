@@ -18,6 +18,7 @@ pub mod groups;
 pub mod http;
 pub mod install;
 pub mod l4;
+pub mod mailout;
 pub mod nameserver;
 pub mod netinfo;
 pub mod paths;

@@ -106,6 +106,11 @@ pub fn wanted(h: &Home, cfg: &Config) -> Vec<Want> {
     for r in &l4.routes {
         put(l4_port, r.protocol.is_udp(), "l4");
     }
+    if cfg.stalwart.ready() && cfg.stalwart.mail {
+        for p in cfg.stalwart.mail_ports.all() {
+            put(p, false, "mail");
+        }
+    }
     let plan = ports::plan(h, cfg);
     for (e, v) in cfg.ports.iter().zip(&plan.verdicts) {
         if let Verdict::Port(p) = v {

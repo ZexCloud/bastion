@@ -37,6 +37,9 @@ pub struct StalwartConfig {
     pub port: u16,
     /// password of [`ADMIN`]; empty = not set up
     pub secret: String,
+    /// mail with the outside world
+    pub mail: bool,
+    pub mail_ports: crate::mailout::MailPorts,
 }
 
 impl Default for StalwartConfig {
@@ -46,6 +49,8 @@ impl Default for StalwartConfig {
             domain: String::new(),
             port: 8920,
             secret: String::new(),
+            mail: false,
+            mail_ports: Default::default(),
         }
     }
 }
@@ -181,7 +186,7 @@ impl StalwartConfig {
         format!("{ADMIN}@{}", self.domain)
     }
 
-    fn api(&self, calls: Value) -> Result<Vec<Value>> {
+    pub(crate) fn api(&self, calls: Value) -> Result<Vec<Value>> {
         if !self.ready() {
             bail!("not set up yet");
         }
@@ -453,7 +458,11 @@ pub fn sync_visitors(h: &Home, cfg: &Config) -> Result<()> {
 pub fn sync_row(cfg: &mut Config) {
     let target = format!("127.0.0.1:{}", cfg.stalwart.port);
     let host = cfg.stalwart.hostname.clone();
-    match cfg.ports.iter_mut().find(|e| e.target == target) {
+    match cfg
+        .ports
+        .iter_mut()
+        .find(|e| e.target == target && e.name != crate::mailout::SETUP_ROW)
+    {
         Some(e) => e.hostname = host,
         None => {
             let mut name = ROW.to_string();
@@ -479,8 +488,27 @@ pub fn sync_row(cfg: &mut Config) {
 }
 
 /// How to reach it from phones and computers.
-pub fn how_to_connect(url: &str, email: &str) -> Vec<String> {
-    [
+pub fn how_to_connect(c: &StalwartConfig, url: &str, email: &str) -> Vec<String> {
+    let mut v = vec![];
+    if c.mail {
+        v = vec![
+            "Mail in Thunderbird: New account, type your name, the address and the password."
+                .to_string(),
+            "  It finds the rest. If not, choose manual setup:".into(),
+            format!(
+                "  Incoming  IMAP  {}  port {}  SSL/TLS",
+                c.hostname, c.mail_ports.imaps
+            ),
+            format!(
+                "  Outgoing  SMTP  {}  port {}  SSL/TLS",
+                c.hostname, c.mail_ports.submissions
+            ),
+            format!("  User name {email} for both, 'normal password'"),
+            String::new(),
+            "Calendars, contacts and files:".into(),
+        ];
+    }
+    v.extend([
         "Every app asks for the same three things:".to_string(),
         format!("  Server     {url}"),
         format!("  User name  {email}"),
@@ -497,8 +525,8 @@ pub fn how_to_connect(url: &str, email: &str) -> Vec<String> {
         "Files:".into(),
         format!("  Any WebDAV app: {url}/dav/file/{email}"),
         "  Linux file managers: the same address, with davs:// instead of https://".into(),
-    ]
-    .into()
+    ]);
+    v
 }
 
 /// An empty folder for Stalwart's temporary files. It unpacks its web pages at every start and

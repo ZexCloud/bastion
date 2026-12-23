@@ -390,6 +390,12 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
         ));
     }
 
+    out.extend(
+        crate::mailout::problems(h, cfg)
+            .into_iter()
+            .map(|p| issue(p, None)),
+    );
+
     out.extend(router_issues(h, cfg));
 
     let old: Vec<String> = crate::procs::windows(h)

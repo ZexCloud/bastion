@@ -9,6 +9,7 @@ use crate::{
 use anyhow::Result;
 use bastion_core::{
     install::Source,
+    mailout,
     netinfo::human_bytes,
     service::{Service, Status},
     stalwart::{self, Account, StalwartConfig},
@@ -98,7 +99,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             text_line("sets it up, and gives it an address with HTTPS. It takes a few minutes."),
             Line::raw(""),
             Line::from(Span::styled(
-                "  Mail with the outside world is the next step and not part of this yet.",
+                "  Afterwards, m opens it to mail with the outside world.",
                 dim(),
             )),
             Line::raw(""),
@@ -122,12 +123,10 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         log_panel(app, Service::Stalwart, rows[2], f);
         return;
     }
-    let mid = Layout::vertical([Constraint::Length(6), Constraint::Min(4)]).split(rows[1]);
-    let row = app
-        .cfg
-        .ports
-        .iter()
-        .find(|e| e.target == format!("127.0.0.1:{}", c.port));
+    let mid = Layout::vertical([Constraint::Length(7), Constraint::Min(4)]).split(rows[1]);
+    let row = app.cfg.ports.iter().find(|e| {
+        e.target == format!("127.0.0.1:{}", c.port) && e.name != bastion_core::mailout::SETUP_ROW
+    });
     let (fine, state) = match row {
         Some(e) => bastion_core::auto::status(&app.home, &app.cfg, e),
         None => (
@@ -155,14 +154,42 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
                     dim(),
                 ),
             ]),
+            Line::from(vec![
+                Span::styled("  mail     ", dim()),
+                if !c.mail {
+                    Span::styled(
+                        "only between accounts here. m opens it to the outside world",
+                        dim(),
+                    )
+                } else {
+                    let bad_ones = app
+                        .health
+                        .issues
+                        .iter()
+                        .filter(|i| i.text.starts_with("mail: "))
+                        .count();
+                    if bad_ones == 0 {
+                        Span::styled(
+                            "with the outside world (v details, o still to be delivered)",
+                            Style::default().fg(good()),
+                        )
+                    } else {
+                        Span::styled(
+                            format!("on, but {bad_ones} problems: press v"),
+                            Style::default().fg(warn()),
+                        )
+                    }
+                },
+            ]),
             hints(&[
                 ("c", "connect a phone or app"),
+                ("m", "mail on/off"),
                 ("s", "start/stop"),
                 ("u", "unblock"),
                 ("i", "update Stalwart"),
             ]),
         ])
-        .block(panel("Calendars, contacts, files", false)),
+        .block(panel("Calendars, contacts, files, mail", false)),
         mid[0],
     );
     let title = "Accounts   a add · e password · A administrator on/off · d delete · r reload";
@@ -256,7 +283,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
         let who = current(app).map_or(format!("you@{}", app.cfg.stalwart.domain), |a| a.email);
         app.modal = Modal::Text {
             title: "Connect a phone or app (↑/↓ scroll, Esc close)".into(),
-            lines: stalwart::how_to_connect(&url, &who),
+            lines: stalwart::how_to_connect(&app.cfg.stalwart, &url, &who),
             scroll: 0,
         };
         return;
@@ -265,6 +292,50 @@ pub fn key(app: &mut App, k: KeyEvent) {
         return app.say("start it first (s)", false);
     }
     match k.code {
+        KeyCode::Char('m') => ask_switch(app, !app.cfg.stalwart.mail),
+        KeyCode::Char('v') | KeyCode::Char('t') if app.cfg.stalwart.mail => {
+            let (h, cfg, t) = (
+                app.home.clone(),
+                app.cfg.clone(),
+                k.code == KeyCode::Char('t'),
+            );
+            app.spawn_job("checking mail", move || {
+                if t {
+                    let _ = mailout::test(&h);
+                }
+                let _ = mailout::publish(&h, &cfg);
+                let mut l = mailout::report(&h, &cfg);
+                if let Ok(v) = mailout::records_text(&cfg) {
+                    l.extend([String::new(), "All records, for other DNS providers".into()]);
+                    l.extend(v.into_iter().map(|x| format!("  {x}")));
+                }
+                Job::Checked(l)
+            });
+        }
+        KeyCode::Char('o') => {
+            let c = app.cfg.stalwart.clone();
+            app.spawn_job("looking at outgoing mail", move || {
+                match mailout::waiting(&c) {
+                    Err(e) => Job::Failed(format!("{e:#}")),
+                    Ok(v) if v.is_empty() => Job::Done(
+                        "nothing is waiting: everything was delivered, or came back to its sender"
+                            .into(),
+                    ),
+                    Ok(v) => Job::Checked(
+                        v.into_iter()
+                            .flat_map(|w| {
+                                [
+                                    format!("{} → {}", w.from, w.to),
+                                    format!("  {}", w.why),
+                                    String::new(),
+                                ]
+                            })
+                            .chain(["Stalwart tries again by itself for a few days.".into()])
+                            .collect(),
+                    ),
+                }
+            });
+        }
         KeyCode::Char('u') => {
             let c = app.cfg.stalwart.clone();
             app.spawn("looking for blocked addresses", move || {
@@ -333,6 +404,65 @@ pub fn key(app: &mut App, k: KeyEvent) {
             }
         }
     }
+}
+
+fn ask_switch(app: &mut App, on: bool) {
+    app.modal = Modal::Confirm(
+        if on {
+            format!(
+                "Open mail to the outside world, as name@{}? Opens ports 25, 465, 993 and adds the DNS records.",
+                app.cfg.stalwart.domain
+            )
+        } else {
+            "Close mail to the outside world? Ports are closed and our DNS records removed. Mail stays."
+                .into()
+        },
+        Action::MailSwitch(on),
+    );
+}
+
+pub fn switch(app: &mut App, on: bool) {
+    if app.busy.is_some() {
+        // ask again rather than forget it
+        ask_switch(app, on);
+        return app.say(
+            "still busy with something else, answer again in a moment",
+            false,
+        );
+    }
+    app.cfg.stalwart.mail = on;
+    mailout::sync_rows(&mut app.cfg);
+    app.save();
+    let (h, cfg) = (app.home.clone(), app.cfg.clone());
+    app.spawn_job("setting up mail", move || {
+        let cfg = bastion_core::Config::load(&h).unwrap_or(cfg);
+        // names and the certificate first: the ports use it
+        let changes = bastion_core::auto::provision(&h, &cfg);
+        let mut cfg = cfg;
+        if !changes.is_empty() {
+            changes.apply(&mut cfg);
+            let _ = cfg.save(&h);
+        }
+        let (_, mut more) = bastion_core::ports::sync(&h, &cfg);
+        more.extend(bastion_core::router::after_change(&h, &cfg));
+        let _ = bastion_core::daemon::start(&h);
+        match mailout::switch(&h, &cfg) {
+            Ok(mut l) => {
+                if !more.is_empty() {
+                    l.extend([String::new(), "Also".into()]);
+                    l.extend(more.into_iter().map(|m| format!("  {m}")));
+                }
+                if on {
+                    l.extend([
+                        String::new(),
+                        "Next: Esc, then c shows how to add the account to Thunderbird.".into(),
+                    ]);
+                }
+                Job::Checked(l)
+            }
+            Err(e) => Job::Failed(format!("mail: {e:#}")),
+        }
+    });
 }
 
 const PW: &str = "a few unusual words; Stalwart refuses weak ones";

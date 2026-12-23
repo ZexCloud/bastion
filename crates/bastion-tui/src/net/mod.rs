@@ -220,6 +220,7 @@ pub fn run_action(app: &mut App, a: Action) {
                 ports::apply(app, "closed");
             }
         }
+        Action::MailSwitch(on) => crate::mail::switch(app, on),
         Action::DeleteMailAccount(id) => crate::mail::delete(app, id),
         Action::DeleteRemoteRec(i) => zones::delete_record(app, i),
         Action::DeleteRemoteZone(i) => zones::delete_zone(app, i),

@@ -1637,3 +1637,85 @@ fn stalwart_names_answers_and_its_row() {
             .is_some()
     );
 }
+
+#[test]
+fn mail_records_are_picked_and_never_contradict_the_zone() {
+    use bastion_core::{
+        mailout::{Step, step, wanted_records},
+        records::Rec,
+    };
+    let zone = "k1._domainkey.example.org. IN TXT \"v=DKIM1; k=ed25519; p=aa(b\"\n\
+        k2._domainkey.example.org. IN TXT (\n    \"v=DKIM1; k=rsa; p=AAA\"\n    \"BBB\"\n)\n\
+        cloud.example.org. IN TXT \"v=spf1 a -all\"\n\
+        example.org. IN TXT \"v=spf1 mx -all\"\n\
+        example.org. IN MX 10 example.org.\n\
+        _dmarc.example.org. IN TXT \"v=DMARC1; p=reject; rua=mailto:postmaster@example.org\"\n\
+        _imaps._tcp.example.org. IN SRV 0 1 993 cloud.example.org.\n\
+        _pop3s._tcp.example.org. IN SRV 0 1 995 cloud.example.org.\n\
+        mta-sts.example.org. IN CNAME cloud.example.org.\n\
+        _mta-sts.example.org. IN TXT \"v=STSv1; id=1\"\n\
+        example.org. IN CAA 0 issue \"letsencrypt.org\"\n\
+        other.net. IN MX 10 other.net.\n";
+    let w = wanted_records(zone, "example.org", "cloud.example.org");
+    let short: Vec<(&str, &str, &str)> = w
+        .iter()
+        .map(|r| (r.typ.as_str(), r.name.as_str(), r.data.as_str()))
+        .collect();
+    assert_eq!(
+        short,
+        [
+            ("TXT", "k1._domainkey", "v=DKIM1; k=ed25519; p=aa(b"),
+            ("TXT", "k2._domainkey", "v=DKIM1; k=rsa; p=AAABBB"),
+            ("TXT", "", "v=spf1 mx -all"),
+            ("MX", "", "example.org."),
+            ("TXT", "_dmarc", "v=DMARC1; p=reject"),
+            ("SRV", "_imaps._tcp", "cloud.example.org."),
+        ]
+    );
+    assert_eq!((w[3].priority, w[5].port), (Some(10), Some(993)));
+    assert!(w.iter().all(|r| r.validate().is_ok()));
+
+    let have = |typ: &str, name: &str, data: &str| Rec {
+        typ: typ.into(),
+        name: name.into(),
+        data: data.into(),
+        ..Default::default()
+    };
+    let (spf, mx, dmarc) = (&w[2], &w[3], &w[4]);
+    assert_eq!(step(spf, &[have("TXT", "", "site-check=1")]), Step::Add);
+    assert_eq!(
+        step(spf, &[have("TXT", "", "\"v=spf1 mx -all\"")]),
+        Step::There
+    );
+    assert!(matches!(
+        step(spf, &[have("TXT", "", "v=spf1 include:x -all")]),
+        Step::Conflict(_)
+    ));
+    assert_eq!(step(mx, &[have("MX", "", "example.org")]), Step::There);
+    assert!(matches!(
+        step(mx, &[have("MX", "", "mx.other.net.")]),
+        Step::Conflict(_)
+    ));
+    assert_eq!(
+        step(dmarc, &[have("TXT", "_dmarc", "v=DMARC1; p=none")]),
+        Step::There
+    );
+}
+
+#[test]
+fn a_waiting_message_says_why() {
+    let why = |s: &str| bastion_core::mailout::why(&serde_json::from_str(s).unwrap());
+    assert_eq!(
+        why(
+            r#"{"@type":"TemporaryFailure","errorType":"unexpectedResponse","responseHostname":"mx.example.net","responseCode":421,"responseMessage":"try\nlater"}"#
+        ),
+        "mx.example.net said: 421 try later"
+    );
+    assert_eq!(
+        why(
+            r#"{"@type":"TemporaryFailure","errorType":"connectionError","errorMessage":"timed out"}"#
+        ),
+        "timed out"
+    );
+    assert_eq!(why(r#"{"@type":"Scheduled"}"#), "waiting for its next try");
+}

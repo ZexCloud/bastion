@@ -164,6 +164,8 @@ pub enum Action {
     CertOff(usize),
     DeletePort(usize),
     DeleteMailAccount(String),
+    /// mail with the outside world on or off
+    MailSwitch(bool),
     DeleteRemoteRec(usize),
     DeleteRemoteZone(usize),
     SelfUpdate(Box<bastion_core::selfupdate::Update>),

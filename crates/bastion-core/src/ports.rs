@@ -445,6 +445,10 @@ pub fn blocked_port(h: &Home, cfg: &Config) -> Option<u16> {
             .filter(|i| instance_status(h, i.port) == Status::Stopped)
             .map(|i| i.port),
     );
+    if cfg.stalwart.ready() && cfg.stalwart.mail {
+        let shut = |p: &u16| !crate::check::answers(&format!("127.0.0.1:{p}"));
+        wanted.extend(cfg.stalwart.mail_ports.all().iter().filter(|p| shut(p)));
+    }
     wanted.into_iter().find(|p| port_denied(*p))
 }
 
@@ -460,7 +464,7 @@ pub fn grant_low_ports(h: &Home, how: crate::selfupdate::Priv) -> Result<String>
     .map(Into::into)
     .into();
     let fixed = args.len();
-    for s in [Service::Rpxy, Service::RpxyL4] {
+    for s in [Service::Rpxy, Service::RpxyL4, Service::Stalwart] {
         if let Some(b) = s.binary(h) {
             args.push(std::fs::canonicalize(b)?.into());
         }
@@ -654,7 +658,9 @@ pub fn sync(h: &Home, cfg: &Config) -> (bool, Vec<String>) {
             }
         }
     }
-    if let Err(e) = crate::stalwart::sync_visitors(h, cfg) {
+    if let Err(e) =
+        crate::stalwart::sync_visitors(h, cfg).and_then(|_| crate::mailout::sync(h, cfg))
+    {
         ok = false;
         out.push(format!("stalwart: {e:#}"));
     }

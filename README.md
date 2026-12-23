@@ -210,7 +210,17 @@ Your own calendars, contacts and files, on your own server, for yourself and who
 * **Blocked?** After about 100 wrong passwords from one address Stalwart blocks it. A phone that still has an old password can do that to a whole household; `u` lets everybody in again. With the L4 proxy **In front**, Stalwart cannot tell visitors apart, so nobody is blocked for wrong passwords there: use strong ones.
 * **Memory:** about 150 to 200 MB when idle. On machines with less than 2 GB Bastion gives it smaller caches.
 * **Where:** everything is in `~/.bastion/stalwart/data`; back that folder up while Stalwart is stopped. It only listens on this machine (`127.0.0.1:8920`), behind the HTTP proxy. Bastion manages it with an account of its own called `bastion`; do not delete that.
-* **Mail with the outside world** is not part of this yet: no mail ports are opened. A Stalwart installed by other means is left alone and not used.
+* A Stalwart installed by other means is left alone and not used.
+
+### Mail with the outside world: `m`
+
+`m` on the Mail & Cloud screen lets the accounts send and receive real mail as `name@yourdomain`:
+
+* **Ports:** 25 (from other servers), 465 (sending from your apps) and 993 (reading in your apps), all encrypted with the certificate Bastion keeps. They have to be forwarded on the router; Bastion does that if it looks after the router (`u` on the Ports tab). Without root, press `F` on the Ports tab once.
+* **DNS records** at dynv6: MX, SPF, DKIM, DMARC and the entries apps look for. Existing records are never changed: a contradiction is reported. They are checked every 15 minutes, which also publishes new signing keys, and are removed again when you switch mail off. For other providers `v` lists them to copy.
+* **Thunderbird** needs only name, address and password; the settings are found through `autoconfig.yourdomain`. `c` shows them for typing in by hand.
+* **`v`** checks ports, certificate, records and whether other mail servers can be reached; `t` repeats that last test. For it Bastion opens a connection to Google's mail server on port 25 and reads its greeting, nothing is sent. **`o`** lists mail still to be delivered and why.
+* **Sending is direct, without a relay.** Many home connections block port 25 to the outside, and big providers put mail that comes straight from a home connection into spam or refuse it: such addresses are on public block lists, and usually have no matching reverse name. A refusal comes back to the sender's inbox with the reason. Receiving is not affected by that, only by a blocked port 25 towards you.
 
 ## Host your own site: `n`
 
