@@ -239,17 +239,32 @@ Whoever runs the server can see all files in it; Bastion uses its administrator 
 
 Fluxer, Discord and many other sites let you connect a domain to your profile, and first want proof that it is yours. Press `v` on the Zones tab and paste the **Host** and the **Value** the site shows; Bastion adds that TXT record at your DNS provider. Wait about a minute and press Verify there. A new try for the same site replaces the old text. Most sites look only once, but some check again later, so leave the record in place; `d` on the Zones tab removes it. From the shell: `bastion prove _fluxer.example.org fluxer-verification=...`
 
+## Containers (F6)
+
+Run other people's apps, each closed off in its own container, with a name and HTTPS like your sites.
+
+* **Docker** is needed once: `i` installs and starts it with the system's own packages (asks for sudo). Whoever may use Docker can do anything on the machine, so only give it to people you would give root.
+* **Ready-made:** `n` offers a password manager (Vaultwarden), notes (Memos), push messages (ntfy), news (FreshRSS), bookmarks (linkding), a budget (Actual), monitoring (Uptime Kuma) and a drawing board (Excalidraw). `Enter` fills in the form; the hint under the list says what to do first, which for most is: open it at once and create your account, before somebody else does.
+* **Any other image:** `a`, with its name from hub.docker.com or another registry, the port of its web page, and the folders to keep.
+* **Data** of the folders listed under "Data" survives updates and is part of the backups; each app is stopped for a moment while it is saved. A folder of this server (`/srv/music:/music`) can be used too, but is not backed up. System folders and Docker's own socket are refused.
+* **Changes and updates** (`e`, `u`) put a new container next to the old one. If the new one does not stay up for three seconds, the old one comes back and the reason is shown.
+* **Ports:** the web page is only reachable through the HTTP proxy. "More ports" are open to everybody, and Docker opens them past the system's firewall (ufw and the like).
+* **Rest:** `space` on/off, `l` log, `R` restart, `x` shell inside, `d` remove (keeps the data unless you say otherwise), `t` removes unused images, `o` lists containers made without Bastion, which it never touches. From the shell: `bastion apps`, `bastion apps update [NAME]`.
+* On a small machine watch the memory shown per app, and set a limit under "Memory" for hungry ones.
+
+**Another engine than Docker:** everything goes through a small interface (`engine.rs`). A program that speaks Docker's API only needs its socket set under `p`; any other needs one `impl Engine`. Apps, addresses and backups stay as they are.
+
 ## Backups: `B`
 
 `B` anywhere shows the backups. `a` makes one every night (the first at once), `b` makes one now, `Enter` brings one back, `p` holds the settings.
 
-* **What is in it:** Bastion's settings and certificates, the sites hosted here, everything in Mail & Cloud, and the git server. Not included: WireGuard's running state, apps you run yourself behind the proxy, and the server's operating system. Everything keeps running meanwhile; Stalwart and girust make consistent copies of themselves.
+* **What is in it:** Bastion's settings and certificates, the sites hosted here, everything in Mail & Cloud, the git server, and the data of your apps in containers. Not included: WireGuard's running state, apps you run yourself behind the proxy, and the server's operating system. Everything keeps running meanwhile; Stalwart and girust make consistent copies of themselves.
 * **Where:** one folder per backup in `~/.bastion/backups`; the last 7 are kept. That does not help when the disk fails, so set **Second copy** to a folder on another disk, e.g. a USB drive. When the drive is not connected, Bastion says so instead of writing somewhere else.
 * **Bringing back:** choose everything or one part. Nothing is deleted: what was there is moved to `~/.bastion/before-restore-...`, and moved back if the restore fails. Remove that folder when all is well.
 * **On a new machine:** install Bastion, connect the drive and run `bastion backup restore /mnt/usb/bastion/bastion-20261223-030000`. Stalwart and girust are downloaded if needed. Folders of sites outside Bastion's own go back to where they were. The name's DNS follows by itself, the router ports too if Bastion looks after them.
 * **Keep it safe:** backups hold passwords, private keys and mail, and are not encrypted.
 
-From the shell: `bastion backup now | list | on | off`, `bastion backup restore NAME [--only settings|sites|cloud|git]`.
+From the shell: `bastion backup now | list | on | off`, `bastion backup restore NAME [--only settings|sites|cloud|git|apps]`.
 
 ## Host your own site: `n`
 

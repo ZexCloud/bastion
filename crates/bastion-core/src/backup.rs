@@ -4,6 +4,7 @@
 //! * `sites.tar.gz`: the pages hosted here
 //! * `stalwart/`: Stalwart's own backup of its database (mail, calendars, contacts, files)
 //! * `girust.tar.gz`: girust's own backup (repositories and database)
+//! * `apps/`: the data of the apps in containers
 //! * `backup.json`: written last; a folder without it is unfinished
 //!
 //! A restore never deletes: what was there is moved to `before-restore-…` first, and moved back when
@@ -96,16 +97,24 @@ pub enum Part {
     Sites,
     Cloud,
     Git,
+    Apps,
 }
 
 impl Part {
-    pub const ALL: [Part; 4] = [Self::Settings, Self::Sites, Self::Cloud, Self::Git];
+    pub const ALL: [Part; 5] = [
+        Self::Settings,
+        Self::Sites,
+        Self::Cloud,
+        Self::Git,
+        Self::Apps,
+    ];
     pub fn id(self) -> &'static str {
         match self {
             Self::Settings => "settings",
             Self::Sites => "sites",
             Self::Cloud => "cloud",
             Self::Git => "git",
+            Self::Apps => "apps",
         }
     }
     pub fn title(self) -> &'static str {
@@ -114,6 +123,7 @@ impl Part {
             Self::Sites => "hosted sites",
             Self::Cloud => "Mail & Cloud",
             Self::Git => "git server",
+            Self::Apps => "your apps",
         }
     }
     fn file(self) -> &'static str {
@@ -122,6 +132,7 @@ impl Part {
             Self::Sites => "sites.tar.gz",
             Self::Cloud => "stalwart",
             Self::Git => "girust.tar.gz",
+            Self::Apps => "apps",
         }
     }
 }
@@ -135,6 +146,9 @@ pub struct Manifest {
     pub version: String,
     pub parts: Vec<Part>,
     pub bytes: u64,
+    /// what should be in it but could not be saved, and why
+    #[serde(default)]
+    pub missed: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -309,6 +323,9 @@ pub fn parts(h: &Home, cfg: &Config) -> Vec<Part> {
     if Service::Girust.binary(h).is_some() && cfg.girust.data_path(h).is_dir() {
         v.push(Part::Git);
     }
+    if !cfg.containers.apps.is_empty() {
+        v.push(Part::Apps);
+    }
     v
 }
 
@@ -316,7 +333,7 @@ pub fn parts(h: &Home, cfg: &Config) -> Vec<Part> {
 pub fn worth_it(h: &Home, cfg: &Config) -> bool {
     parts(h, cfg)
         .iter()
-        .any(|p| matches!(p, Part::Cloud | Part::Git))
+        .any(|p| matches!(p, Part::Cloud | Part::Git | Part::Apps))
 }
 
 fn lock(h: &Home) -> Result<std::fs::File> {
@@ -337,7 +354,11 @@ pub fn run(h: &Home, cfg: &Config) -> Result<String> {
     let r = match made {
         Ok(set) => {
             st.ok_at = now();
-            st.error.clear();
+            st.error = if set.info.missed.is_empty() {
+                String::new()
+            } else {
+                format!("incomplete, without {}", set.info.missed.join("; "))
+            };
             prune(&cfg.backup.folder(h), cfg.backup.keep);
             let copied = copy(h, cfg, &set);
             st.copy_error = copied
@@ -351,6 +372,9 @@ pub fn run(h: &Home, cfg: &Config) -> Result<String> {
                 what.join(", "),
                 crate::netinfo::human_bytes(set.info.bytes)
             );
+            if !st.error.is_empty() {
+                m = format!("{} · {m}", st.error);
+            }
             match copied {
                 Ok(true) => m.push_str(" · second copy made"),
                 Ok(false) => {}
@@ -388,6 +412,8 @@ fn make(h: &Home, cfg: &Config) -> Result<Set> {
             }
             Part::Cloud => size(&StalwartConfig::data_path(h)),
             Part::Git => size(&cfg.girust.data_path(h)),
+            // only the engine knows
+            Part::Apps => 0,
         })
         .sum::<u64>()
         + (50 << 20);
@@ -403,9 +429,10 @@ fn make(h: &Home, cfg: &Config) -> Result<Set> {
     let tmp = folder.join(format!("{name}.part"));
     private_dir(&tmp)?;
     let done = (|| -> Result<Manifest> {
+        let (mut kept, mut missed) = (vec![], vec![]);
         for p in &parts {
             let out = tmp.join(p.file());
-            match p {
+            let r = match p {
                 Part::Settings => pack(&out, &h.root, &SETTINGS),
                 Part::Sites => {
                     pack(&out, &h.root, &["sites"])?;
@@ -425,13 +452,24 @@ fn make(h: &Home, cfg: &Config) -> Result<Set> {
                     .girust
                     .admin(h, &["backup", "--out", &out.to_string_lossy()])
                     .map(|_| ()),
+                Part::Apps => private_dir(&out).and_then(|_| crate::apps::save_all(cfg, &out)),
+            };
+            match r {
+                Ok(()) => kept.push(*p),
+                // without the settings the rest is worth little
+                Err(e) if *p == Part::Settings => return Err(e.context(p.title())),
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&out);
+                    let _ = std::fs::remove_file(&out);
+                    missed.push(format!("{}: {e:#}", p.title()));
+                }
             }
-            .with_context(|| p.title().to_string())?;
         }
         Ok(Manifest {
             time: now(),
             version: env!("CARGO_PKG_VERSION").into(),
-            parts,
+            parts: kept,
+            missed,
             bytes: size(&tmp),
         })
     })();
@@ -510,10 +548,15 @@ fn cloud(h: &Home, cfg: &Config, out: &Path) -> Result<()> {
     reset.map(|_| ())
 }
 
-/// Keep the newest ones. Folders that are not finished backups of ours are never touched.
+/// Keep the newest ones, and in any case the newest complete one. Folders that are not finished
+/// backups of ours are never touched.
 fn prune(folder: &Path, keep: usize) {
-    for s in list(folder).into_iter().skip(keep.max(1)) {
-        let _ = std::fs::remove_dir_all(s.path);
+    let v = list(folder);
+    let whole = v.iter().position(|s| s.info.missed.is_empty());
+    for (i, s) in v.iter().enumerate().skip(keep.max(1)) {
+        if Some(i) != whole {
+            let _ = std::fs::remove_dir_all(&s.path);
+        }
     }
 }
 
@@ -673,6 +716,11 @@ pub fn restore(h: &Home, set: &Set, want: &[Part]) -> Result<String> {
                 // whatever ran before runs again on the old data
                 if let Ok(cfg) = Config::load(h) {
                     start_all(h, &cfg, &want);
+                    if want.contains(&Part::Apps) {
+                        for a in &cfg.containers.apps {
+                            let _ = crate::apps::apply(&cfg, a);
+                        }
+                    }
                 }
                 Err(e.context("nothing was changed"))
             }
@@ -706,6 +754,9 @@ pub fn restore(h: &Home, set: &Set, want: &[Part]) -> Result<String> {
         what.join(", "),
         dir.display()
     );
+    if want.contains(&Part::Apps) {
+        m.push_str(" · the apps' data from before stays in the container engine's volumes");
+    }
     for l in lines {
         m.push_str(&format!(" · {l}"));
     }
@@ -751,7 +802,13 @@ fn put_back(
                 std::fs::rename(from, h.root.join(n))?;
             }
         }
-        cfg = old.clone();
+        let now = std::mem::replace(&mut cfg, old.clone());
+        // the data that is there stays the one in use
+        for a in &mut cfg.containers.apps {
+            if let Some(n) = now.containers.apps.iter().find(|n| n.name == a.name) {
+                a.generation = n.generation;
+            }
+        }
     }
     if want.contains(&Part::Sites) {
         aside.take(&h.root.join("sites"))?;
@@ -819,7 +876,28 @@ fn put_back(
             ],
         )?;
     }
-    if want.contains(&Part::Settings) || want.contains(&Part::Cloud) {
+    if want.contains(&Part::Apps) {
+        // an app that exists here keeps its data under the old number; the backup's gets a new one
+        let mut c = old.containers.clone();
+        c.engine = cfg.containers.engine.clone();
+        for a in &mut c.apps {
+            let here = cfg.containers.apps.iter().find(|n| n.name == a.name);
+            a.generation = a.generation.max(here.map_or(0, |n| n.generation));
+        }
+        // apps added since the backup stay
+        for a in &cfg.containers.apps {
+            if !c.apps.iter().any(|n| n.name == a.name) {
+                c.apps.push(a.clone());
+            }
+        }
+        cfg.containers = c;
+        crate::apps::load_all(&mut cfg, &set.path.join(Part::Apps.file()))?;
+        crate::apps::sync_rows(&mut cfg);
+    }
+    if [Part::Settings, Part::Cloud, Part::Apps]
+        .iter()
+        .any(|p| want.contains(p))
+    {
         cfg.replace(h)?;
     }
     Ok(())

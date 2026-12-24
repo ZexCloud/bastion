@@ -5,6 +5,7 @@
 //! The TUI is only a client of this crate, and so is the headless CLI.
 
 pub mod acme;
+pub mod apps;
 pub mod auto;
 pub mod backup;
 pub mod check;
@@ -13,6 +14,7 @@ pub mod daemon;
 pub mod ddns;
 pub mod dns;
 pub mod dnsprov;
+pub mod engine;
 pub mod files;
 pub mod filter;
 pub mod girust;

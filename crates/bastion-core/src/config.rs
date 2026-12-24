@@ -54,6 +54,9 @@ pub struct Config {
     pub nameserver: NsConfig,
     #[serde(default)]
     pub girust: GirustConfig,
+    /// Apps in containers.
+    #[serde(default)]
+    pub containers: crate::apps::AppsConfig,
     #[serde(default)]
     pub backup: crate::backup::BackupConfig,
     #[serde(default)]

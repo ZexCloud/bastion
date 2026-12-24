@@ -1,5 +1,6 @@
 mod app;
 mod backups;
+mod containers;
 mod files;
 mod form;
 mod git;
@@ -97,6 +98,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<PortsCmd>,
     },
+    /// Apps in containers: list them, or fetch newer versions
+    Apps {
+        #[command(subcommand)]
+        action: Option<AppsCmd>,
+    },
     /// Backups of settings, sites, Mail & Cloud and the git server
     Backup {
         #[command(subcommand)]
@@ -123,6 +129,16 @@ enum PortsCmd {
 }
 
 #[derive(Subcommand)]
+enum AppsCmd {
+    /// Show the apps (default)
+    List,
+    /// Fetch the newest version of one app, or of all
+    Update { name: Option<String> },
+    /// Make the containers as the settings describe them
+    Apply,
+}
+
+#[derive(Subcommand)]
 enum BackupCmd {
     /// Make one now
     Now,
@@ -131,7 +147,7 @@ enum BackupCmd {
     /// Bring back a backup: its folder, or its name from the list
     Restore {
         backup: String,
-        /// only one part: settings | sites | cloud | git
+        /// only one part: settings | sites | cloud | git | apps
         #[arg(long)]
         only: Option<String>,
     },
@@ -483,6 +499,62 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some(Cmd::Apps { action }) => {
+            use bastion_core::apps;
+            let mut failed = false;
+            let mut each = |only: Option<String>, f: &dyn Fn(&apps::App) -> Result<String>| {
+                for a in &cfg.containers.apps {
+                    if only.as_ref().is_some_and(|n| *n != a.name) {
+                        continue;
+                    }
+                    match f(a) {
+                        Ok(m) => println!("{m}"),
+                        Err(e) => {
+                            failed = true;
+                            println!("{}: {e:#}", a.name);
+                        }
+                    }
+                }
+            };
+            match action {
+                Some(AppsCmd::Update { name }) => {
+                    if let Some(n) = &name
+                        && !cfg.containers.apps.iter().any(|a| a.name == *n)
+                    {
+                        anyhow::bail!("no app called '{n}'");
+                    }
+                    each(name, &|a| apps::update(&cfg, a));
+                }
+                Some(AppsCmd::Apply) => each(None, &|a| apps::apply(&cfg, a)),
+                None | Some(AppsCmd::List) => {
+                    let s = apps::look(&cfg.containers.engine, true);
+                    println!(
+                        "{}",
+                        if s.error.is_empty() {
+                            &s.engine
+                        } else {
+                            &s.error
+                        }
+                    );
+                    each(None, &|a| {
+                        Ok(format!(
+                            "{:<16} {:<30} {}",
+                            a.name,
+                            a.hostname,
+                            match s.of(a) {
+                                _ if !a.enabled => "off",
+                                Some(c) => &c.status,
+                                None => "no container",
+                            }
+                        ))
+                    });
+                }
+            }
+            if failed {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Some(Cmd::Backup { action }) => {
             use bastion_core::backup::{self, Part};
             let folder = cfg.backup.folder(&home);
@@ -519,7 +591,7 @@ fn main() -> Result<()> {
                         None => set.info.parts.clone(),
                         Some(o) => {
                             vec![Part::ALL.into_iter().find(|p| p.id() == o).ok_or_else(|| {
-                                anyhow::anyhow!("--only takes settings, sites, cloud or git")
+                                anyhow::anyhow!("--only takes settings, sites, cloud, git or apps")
                             })?]
                         }
                     };

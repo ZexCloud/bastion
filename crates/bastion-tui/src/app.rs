@@ -11,7 +11,7 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Clear, List, ListItem, ListState, Paragraph, TableState, Wrap},
+    widgets::{Clear, List, ListItem, ListState, Paragraph, TableState},
 };
 use std::{
     collections::{HashMap, VecDeque},
@@ -57,12 +57,6 @@ impl Module {
             Self::Git => "⑂",
             Self::Containers => "▦",
         }
-    }
-    pub fn ready(self) -> bool {
-        matches!(
-            self,
-            Self::Networking | Self::Terminal | Self::Mail | Self::Files | Self::Git
-        )
     }
 }
 
@@ -126,6 +120,11 @@ pub enum FormId {
     GitPromote,
     MailSetup,
     NewFolder,
+    Container(Option<usize>),
+    Engine,
+    SudoDocker,
+    /// the app's name
+    RemoveApp(String),
     PutFile,
     GetFile(Box<bastion_core::files::Item>),
     /// the old name
@@ -178,6 +177,7 @@ pub enum Action {
     DeletePort(usize),
     DeleteMailAccount(String),
     DeleteFile(String),
+    TidyImages,
     /// mail with the outside world on or off
     MailSwitch(bool),
     Restore(
@@ -202,6 +202,8 @@ pub enum Modal {
     Health(usize),
     /// port forwarding on the router (`u` on the Ports tab)
     Router(usize),
+    /// the ready-made apps
+    Ready(usize),
     /// backups (`B`), with the selected one
     Backups(usize),
     /// which group to look at (`g`)
@@ -252,6 +254,7 @@ pub struct App {
     pub git_polled: Instant,
     pub mail: crate::mail::MailView,
     pub files: crate::files::FilesView,
+    pub boxes: crate::containers::View,
     pub iface_grep: bastion_core::filter::Grep,
     pub tunnels: Vec<bastion_core::tunnels::Tunnel>,
     pub tunnels_polled: Instant,
@@ -323,6 +326,8 @@ pub enum Job {
         ok: bool,
         text: String,
     },
+    /// an app in a container that could not be set up, and why
+    AppFailed(String, String),
     /// a folder of an account, and what to say about what was done in it
     Files(
         bastion_core::files::Place,
@@ -394,6 +399,7 @@ impl App {
             git_polled: Instant::now() - std::time::Duration::from_secs(60),
             mail: Default::default(),
             files: Default::default(),
+            boxes: Default::default(),
             ifaces: vec![],
             rates: HashMap::new(),
             hist: HashMap::new(),
@@ -601,6 +607,7 @@ impl App {
                     }
                 },
                 Job::Zones { .. } | Job::Recs { .. } => {}
+                Job::AppFailed(name, why) => crate::containers::failed(self, name, why),
                 Job::Files(at, r, msg) => crate::files::loaded(self, at, r, msg),
                 Job::MailReady(c) => crate::mail::ready(self, *c),
                 Job::MailAccounts(r, msg) => crate::mail::loaded(self, r, msg),
@@ -656,6 +663,9 @@ impl App {
         }
         if self.module == Module::Mail && self.modal_is_none() {
             crate::mail::autoload(self);
+        }
+        if self.module == Module::Containers {
+            crate::containers::tick(self);
         }
         if self.module == Module::Files && self.modal_is_none() {
             crate::files::autoload(self);
@@ -777,6 +787,10 @@ impl App {
             }
             Modal::Health(sel) => {
                 crate::health::key(self, sel, k);
+                return;
+            }
+            Modal::Ready(sel) => {
+                crate::containers::key_ready(self, sel, k);
                 return;
             }
             Modal::Backups(sel) => {
@@ -937,6 +951,7 @@ impl App {
             Module::Git => crate::git::key(self, k),
             Module::Mail => crate::mail::key(self, k),
             Module::Files => crate::files::key(self, k),
+            Module::Containers => crate::containers::key(self, k),
             _ => {}
         }
     }
@@ -1019,11 +1034,11 @@ impl App {
             Module::Git => crate::git::draw(self, f, cols[1]),
             Module::Mail => crate::mail::draw(self, f, cols[1]),
             Module::Files => crate::files::draw(self, f, cols[1]),
+            Module::Containers => crate::containers::draw(self, f, cols[1]),
             Module::Terminal => {
                 let c = self.cfg.clone();
                 self.terms.draw(f, cols[1], &c)
             }
-            m => planned(f, cols[1], m),
         }
         self.footer(f, rows[2]);
         match &self.modal {
@@ -1074,6 +1089,7 @@ impl App {
             Modal::Form(_, form) => form.render(f, area),
             Modal::Guide => crate::guide::draw(self, f, area),
             Modal::Health(sel) => crate::health::draw(self, f, area, *sel),
+            Modal::Ready(sel) => crate::containers::draw_ready(f, area, *sel),
             Modal::Backups(sel) => crate::backups::draw(self, f, area, *sel),
             Modal::Router(sel) => net::router::draw(self, f, area, *sel),
             Modal::Groups(sel) => net::groups::draw_modal(self, f, area, *sel),
@@ -1171,20 +1187,12 @@ impl App {
                 let on = *m == self.module;
                 let style = if on {
                     selected()
-                } else if m.ready() {
+                } else {
                     Style::default().fg(text())
-                } else {
-                    dim()
-                };
-                let tag = if m.ready() {
-                    Span::raw("")
-                } else {
-                    Span::styled(" soon", Style::default().fg(border()))
                 };
                 ListItem::new(Line::from(vec![
                     Span::styled(format!(" F{} ", i + 1), dim()),
                     Span::styled(format!("{} {}", m.icon(), m.title()), style),
-                    tag,
                 ]))
                 .style(if on { selected() } else { Style::default() })
             })
@@ -1348,48 +1356,4 @@ impl ratatui::widgets::Widget for Block0 {
     fn render(self, area: Rect, buf: &mut ratatui::buffer::Buffer) {
         buf.set_style(area, base());
     }
-}
-
-fn planned(f: &mut Frame, r: Rect, m: Module) {
-    let (what, bullets): (&str, &[&str]) = match m {
-        Module::Containers => (
-            "Container images for anything else",
-            &[
-                "pure-Rust OCI runtime (youki / similar) evaluation",
-                "pull images, run, logs, volumes",
-                "wire containers to the proxy automatically",
-            ],
-        ),
-        _ => ("", &[]),
-    };
-    let mut lines = vec![
-        Line::raw(""),
-        Line::from(Span::styled(
-            format!("  {}  {}", m.icon(), m.title()),
-            bold(accent()),
-        )),
-        Line::from(Span::styled(
-            format!("  {what}"),
-            Style::default().fg(text()),
-        )),
-        Line::raw(""),
-    ];
-    lines.push(Line::from(Span::styled("  Planned", bold(accent2()))));
-    for b in bullets {
-        lines.push(Line::from(vec![
-            Span::styled("   ○ ", dim()),
-            Span::raw(*b),
-        ]));
-    }
-    lines.push(Line::raw(""));
-    lines.push(Line::from(Span::styled(
-        "  Every goal is its own module and works on its own; this one is not built yet.",
-        dim(),
-    )));
-    f.render_widget(
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(panel(m.title(), true)),
-        r,
-    );
 }

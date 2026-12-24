@@ -400,13 +400,18 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
     );
 
     out.extend(
+        crate::apps::problems(cfg)
+            .into_iter()
+            .map(|p| issue(p, None)),
+    );
+    out.extend(
         crate::backup::problems(h, cfg)
             .into_iter()
             .map(|p| issue(p, None)),
     );
     if cfg.backup.auto.is_none() && crate::backup::worth_it(h, cfg) {
         out.push(issue(
-            "there are no backups: if this machine or its disk fails, your mail, files or repositories are gone",
+            "there are no backups: if this machine or its disk fails, your mail, files, repositories and app data are gone",
             Some(Fix::BackupOn),
         ));
     }

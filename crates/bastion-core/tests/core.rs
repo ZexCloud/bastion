@@ -1777,6 +1777,7 @@ fn backups_are_due_kept_and_found() {
             version: String::new(),
             parts: vec![],
             bytes: 0,
+            missed: vec![],
         };
         std::fs::write(d.join("backup.json"), serde_json::to_string(&m).unwrap()).unwrap();
     }
@@ -1886,4 +1887,104 @@ fn file_lists_and_names_are_safe() {
     assert_eq!(file_limit(892 << 20) >> 20, 74);
     assert_eq!(file_limit(100 << 20) >> 20, 25);
     assert_eq!(file_limit(64 << 30) >> 20, 1024);
+}
+
+#[test]
+fn apps_in_containers_are_checked_and_described() {
+    use bastion_core::{
+        apps::{App, READY, parse_port, sync_rows, words},
+        engine::{split_image, unframe},
+    };
+    assert_eq!(split_image("a/b"), ("a/b".into(), "latest".into()));
+    assert_eq!(
+        split_image("localhost:5000/a"),
+        ("localhost:5000/a".into(), "latest".into())
+    );
+    assert_eq!(
+        split_image("ghcr.io/a/b:1.2"),
+        ("ghcr.io/a/b".into(), "1.2".into())
+    );
+    assert_eq!(
+        unframe(b"\x01\0\0\0\0\0\0\x03hi\n\x02\0\0\0\0\0\0\x02e\n"),
+        "hi\ne\n"
+    );
+    assert_eq!(unframe(b"plain"), "plain");
+    assert_eq!(
+        words(r#"A=1 "B=x y" C='q "z"' "#),
+        ["A=1", "B=x y", r#"C=q "z""#]
+    );
+    assert_eq!(parse_port("53:54/udp").unwrap(), (53, 54, true));
+    assert_eq!(parse_port("80").unwrap(), (80, 80, false));
+    for bad in ["", "0", "a:b", "1:2/sctp", "70000"] {
+        assert!(parse_port(bad).is_err(), "{bad}");
+    }
+    let base = App {
+        name: "notes".into(),
+        image: "a/b:1".into(),
+        hostname: "notes.example.org".into(),
+        port: 80,
+        host_port: 8930,
+        publish: vec!["2222:22".into()],
+        folders: vec!["/data".into(), "/srv:/music".into()],
+        enabled: true,
+        ..Default::default()
+    };
+    base.validate().unwrap();
+    let bad = |f: &dyn Fn(&mut App)| {
+        let mut a = base.clone();
+        f(&mut a);
+        a.validate().is_err()
+    };
+    assert!(bad(&|a| a.name = "No Way".into()));
+    assert!(bad(&|a| a.image = "a b".into()));
+    assert!(bad(&|a| a.image = "../../info".into()));
+    assert!(bad(&|a| a.port = 0));
+    assert!(bad(&|a| a.env = vec!["x".into()]));
+    assert!(bad(&|a| a.publish = vec!["1:1".into(), "1:2".into()]));
+    // handing over the machine
+    for f in [
+        "/:/host",
+        "/etc:/x",
+        "/var/run/docker.sock:/s",
+        "/proc:/p",
+        "data",
+        "/",
+    ] {
+        assert!(bad(&|a| a.folders = vec![f.into()]), "{f}");
+    }
+    let s = base.spec();
+    // the web port is for the proxy only
+    assert_eq!(s.ports[0], ("127.0.0.1".into(), 8930, 80, false));
+    assert_eq!(s.ports[1], (String::new(), 2222, 22, false));
+    assert_eq!(s.mounts[0], ("bastion-notes-data".into(), "/data".into()));
+    assert_eq!(s.mounts[1], ("/srv".into(), "/music".into()));
+    let mut later = base.clone();
+    later.generation = 2;
+    assert_eq!(later.spec().mounts[0].0, "bastion-notes-data-g2");
+    assert_ne!(later.spec().labels, s.labels, "a change is noticed");
+
+    let mut cfg = Config::default();
+    cfg.containers.apps = vec![base];
+    sync_rows(&mut cfg);
+    sync_rows(&mut cfg);
+    assert_eq!(cfg.ports.len(), 1);
+    assert_eq!(
+        (cfg.ports[0].name.as_str(), cfg.ports[0].target.as_str()),
+        ("app-notes", "127.0.0.1:8930")
+    );
+    cfg.containers.apps[0].hostname.clear();
+    sync_rows(&mut cfg);
+    assert!(cfg.ports.is_empty());
+    cfg.containers.apps[0].generation = 3;
+    bastion_core::apps::forget(&mut cfg, "notes", false);
+    assert!(cfg.containers.apps.is_empty());
+    assert_eq!(cfg.containers.kept["notes"], 3);
+    bastion_core::apps::forget(&mut cfg, "notes", true);
+    assert!(cfg.containers.kept.is_empty());
+
+    for r in &READY {
+        let a = r.app(r.name, "x.example.org", "https://x.example.org");
+        a.validate().unwrap();
+        assert!(!a.env.iter().any(|e| e.contains('{')), "{}", r.name);
+    }
 }

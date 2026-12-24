@@ -141,6 +141,10 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::GitSettings => crate::git::submit_settings(app, form),
         FormId::BackupSettings => crate::backups::submit_settings(app, form),
         FormId::Restore(p) => crate::backups::submit_restore(app, p, form),
+        FormId::Container(i) => crate::containers::submit(app, *i, form),
+        FormId::Engine => crate::containers::submit_engine(app, form),
+        FormId::SudoDocker => crate::containers::submit_sudo(app, form),
+        FormId::RemoveApp(n) => crate::containers::submit_remove(app, n, form),
         FormId::NewFolder => crate::files::submit_folder(app, form),
         FormId::PutFile => crate::files::submit_put(app, form),
         FormId::GetFile(i) => crate::files::submit_get(app, i, form),
@@ -231,6 +235,7 @@ pub fn run_action(app: &mut App, a: Action) {
         }
         Action::Restore(set, want) => crate::backups::restore(app, *set, want),
         Action::MailSwitch(on) => crate::mail::switch(app, on),
+        Action::TidyImages => crate::containers::tidy(app),
         Action::DeleteFile(name) => crate::files::delete(app, name),
         Action::DeleteMailAccount(id) => crate::mail::delete(app, id),
         Action::DeleteRemoteRec(i) => zones::delete_record(app, i),

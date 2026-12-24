@@ -106,6 +106,15 @@ pub fn wanted(h: &Home, cfg: &Config) -> Vec<Want> {
     for r in &l4.routes {
         put(l4_port, r.protocol.is_udp(), "l4");
     }
+    for a in cfg.containers.apps.iter().filter(|a| a.enabled) {
+        for (port, _, udp) in a
+            .publish
+            .iter()
+            .filter_map(|p| crate::apps::parse_port(p).ok())
+        {
+            put(port, udp, &a.name);
+        }
+    }
     if cfg.stalwart.ready() && cfg.stalwart.mail {
         for p in cfg.stalwart.mail_ports.all() {
             put(p, false, "mail");
