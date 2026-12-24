@@ -583,7 +583,8 @@ pub fn how_to_connect(c: &StalwartConfig, url: &str, email: &str) -> Vec<String>
         "Thunderbird: Calendar, New calendar, On the network. Address book, Add CardDAV.".into(),
         "Files:".into(),
         format!("  Any WebDAV app: {url}/dav/file/{email}"),
-        "  Linux file managers: the same address, with davs:// instead of https://".into(),
+        "  Linux: the same address, with webdavs:// (KDE) or davs:// (GNOME) instead of https://"
+            .into(),
     ]);
     v
 }

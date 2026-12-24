@@ -172,9 +172,13 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     f.render_widget(
         Paragraph::new(vec![
             Line::from(vec![
-                Span::styled("  from your devices  ", dim()),
+                Span::styled("  open elsewhere at  ", dim()),
                 Span::styled(
-                    format!("{}/dav/file", c.public_url(&app.cfg)),
+                    // with the account, so that it can be used as it is
+                    match &app.files.at {
+                        Some(p) => format!("{}/dav/file/{}", c.public_url(&app.cfg), p.account),
+                        None => format!("{}/dav/file", c.public_url(&app.cfg)),
+                    },
                     Style::default().fg(accent()),
                 ),
                 Span::styled("  (c explains)", dim()),
@@ -250,7 +254,8 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         return;
     };
     let parts = Layout::vertical([Constraint::Min(4), Constraint::Length(3)]).split(rows[1]);
-    let title = at.show();
+    // it looks like a mail address, but here it is only whose files these are
+    let title = format!("Files of {}", at.show());
     if app.files.items.is_empty() {
         f.render_widget(
             Paragraph::new(vec![
@@ -339,9 +344,17 @@ pub fn key(app: &mut App, k: KeyEvent) {
                     format!("Address    {url}/dav/file/{who}"),
                     format!("User name  {who}"),
                     "Password   the account's password".into(),
+                    "The files are kept on this server. The user name looks like a mail address, because".into(),
+                    "one account is for mail, calendars and files together; nothing is sent by mail.".into(),
                     String::new(),
+                    "KDE (Dolphin): Ctrl+L, paste this, Enter. Then right-click the empty area, Add to Places:".into(),
                     format!(
-                        "Linux (Files, Dolphin): connect to server, {}/dav/file/{who}",
+                        "  {}/dav/file/{who}",
+                        url.replacen("https", "webdavs", 1)
+                    ),
+                    "GNOME (Files): Network, Connect to Server:".into(),
+                    format!(
+                        "  {}/dav/file/{who}",
                         url.replacen("https", "davs", 1)
                     ),
                     "Windows: Explorer, This PC, Map network drive, the address above.".into(),
