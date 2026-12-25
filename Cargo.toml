@@ -1,9 +1,9 @@
 [workspace]
-members = ["crates/bastion-core", "crates/bastion-tui"]
+members = ["crates/bastion-core", "crates/bastion-plugin", "crates/bastion-tui", "examples/plugins/services", "examples/plugins/pulse"]
 resolver = "2"
 
 [workspace.package]
-version = "0.22.0"
+version = "0.23.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ZexCloud/bastion"
@@ -11,6 +11,16 @@ repository = "https://github.com/ZexCloud/bastion"
 [profile.release]
 lto = "thin"
 strip = true
+
+# an interpreter without optimisation is too slow even for tests
+[profile.dev.package.wasmi]
+opt-level = 3
+[profile.dev.package.wasmi_core]
+opt-level = 3
+[profile.dev.package.wasmi_ir]
+opt-level = 3
+[profile.dev.package.wasmi_collections]
+opt-level = 3
 
 [workspace.lints.clippy]
 collapsible_if = "allow"

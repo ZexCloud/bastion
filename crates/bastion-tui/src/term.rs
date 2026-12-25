@@ -170,7 +170,7 @@ impl Terminals {
 
         let block = panel(
             format!(
-                "{}   Alt+←/→ tab · Alt+↑/↓ goal · F1-F6 leave (it keeps running)",
+                "{}   Alt+←/→ tab · Alt+↑/↓ goal · F keys leave (it keeps running)",
                 names[self.active]
             ),
             true,

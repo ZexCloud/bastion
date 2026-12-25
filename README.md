@@ -12,10 +12,12 @@ use Bastion as soon as the first one exists.
 |---|------|-------|
 | F1 | **Networking**: HTTP(S) reverse proxy ([rpxy]), L4 proxy ([rpxy-l4]), WireGuard, resolver choice, DNS server | working |
 | F2 | **Terminal**: embedded shell + any TUI as an "add-on" tab | working |
-| F3 | Mail, calendar, files via [Stalwart] | planned |
-| F4 | Files / storage | planned |
-| F5 | Git hosting on [girust](https://github.com/ZexCloud/girust): install, config, first-run setup, backups, proxy site | v0.3 |
-| F6 | Containers (pure-Rust OCI runtime) | planned |
+| F3 | **Mail & Cloud**: mail, calendar, contacts and files with [Stalwart] | working |
+| F4 | **Files**: the accounts' files, limits | working |
+| F5 | **Git** hosting on [girust](https://github.com/ZexCloud/girust) | working |
+| F6 | **Containers**: apps with address, HTTPS, updates and backups | working |
+| F7 | **Plugins**: add sections of your own or from others ([how to write one](docs/plugins.md)) | working |
+| F8… | the sections plugins add | |
 
 [rpxy]: https://github.com/junkurihara/rust-rpxy
 [rpxy-l4]: https://github.com/junkurihara/rust-rpxy-l4
@@ -55,8 +57,8 @@ bastion addon add btop btop  # new tab in the embedded terminal
 
 ### Keys
 
-`F1`-`F6` or `Tab` switch goals · `←/→` sections · `↑/↓` select · each screen shows its own keys in its panel title.
-Inside the terminal goal every key goes to the program; `Alt+←/→` switches tabs, `F1`-`F6` leave.
+the F keys or `Tab` switch goals · `←/→` sections · `↑/↓` select · each screen shows its own keys in its panel title.
+Inside the terminal goal every key goes to the program; `Alt+←/→` switches tabs, the F keys leave.
 
 ## Honest limits (v0.1)
 
@@ -253,6 +255,31 @@ Run other people's apps, each closed off in its own container, with a name and H
 * On a small machine watch the memory shown per app, and set a limit under "Memory" for hungry ones.
 
 **Another engine than Docker:** everything goes through a small interface (`engine.rs`). A program that speaks Docker's API only needs its socket set under `p`; any other needs one `impl Engine`. Apps, addresses and backups stay as they are.
+
+## Plugins (F7)
+
+A plugin adds a section of its own, listed after F7. `n` shows two examples, `a` adds one from
+`owner/name` on GitHub (its newest release), an https address or a file. `space` switches one off with
+everything it runs, `e` opens its settings, `u` updates it, `d` removes it.
+
+There are two kinds:
+
+- **sandboxed** (WebAssembly, from any language): can do nothing but ask Bastion, and Bastion only does
+  what you agreed to when installing it: which hosts it may reach, which files it may read, which
+  programs it may run. An update that wants more asks again. Bastion's own folder, with your passwords,
+  is always off limits. Memory and working time are limited.
+- **native** (a normal Rust program): nothing holds it back. Its list of permissions says what it means
+  to do, not what it can do. Only install what you trust.
+
+A permission to run a program is only as harmless as that program, above all when Bastion runs as root;
+`!` marks the ones to think about.
+
+A plugin may also work while the dashboard is closed, keep programs running, give them an address, and
+report problems under `!`. A file that changed since you installed it is not run. Plugins and what they
+keep are in the backups.
+
+On the command line: `bastion plugin [list|add|update|remove|on|off|set|log|new|check]`.
+Writing one: [docs/plugins.md](docs/plugins.md); `bastion plugin new my-plugin` starts a Rust one.
 
 ## Backups: `B`
 

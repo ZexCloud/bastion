@@ -57,6 +57,9 @@ pub struct Config {
     /// Apps in containers.
     #[serde(default)]
     pub containers: crate::apps::AppsConfig,
+    /// Sections others wrote.
+    #[serde(default)]
+    pub plugins: crate::plugins::PluginsConfig,
     #[serde(default)]
     pub backup: crate::backup::BackupConfig,
     #[serde(default)]

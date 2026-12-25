@@ -8,6 +8,7 @@ mod guide;
 mod health;
 mod mail;
 mod net;
+mod plugins;
 mod term;
 mod theme;
 mod updates;
@@ -103,6 +104,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<AppsCmd>,
     },
+    /// Plugins, which add sections: list, add, update, remove them, or start writing one
+    Plugin {
+        #[command(subcommand)]
+        action: Option<PluginCmd>,
+    },
     /// Backups of settings, sites, Mail & Cloud and the git server
     Backup {
         #[command(subcommand)]
@@ -139,6 +145,55 @@ enum AppsCmd {
 }
 
 #[derive(Subcommand)]
+enum PluginCmd {
+    /// Show the plugins (default)
+    List,
+    /// Add one: owner/name on GitHub, https://…/file.wasm, a file, or bastion:services
+    Add {
+        from: String,
+        /// agree to its permissions without being asked
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Fetch the newest version of one, or of all
+    Update {
+        name: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Remove one; what it kept stays unless --data is given
+    Remove {
+        name: String,
+        #[arg(long)]
+        data: bool,
+    },
+    On {
+        name: String,
+    },
+    Off {
+        name: String,
+    },
+    /// Change one of its settings
+    Set {
+        name: String,
+        key: String,
+        value: String,
+    },
+    /// Show its log
+    Log {
+        name: String,
+    },
+    /// Start writing one in Rust: makes a folder that builds
+    New {
+        folder: PathBuf,
+    },
+    /// Try a plugin's file without installing it: its manifest and its first screen, as JSON
+    Check {
+        file: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum BackupCmd {
     /// Make one now
     Now,
@@ -147,7 +202,7 @@ enum BackupCmd {
     /// Bring back a backup: its folder, or its name from the list
     Restore {
         backup: String,
-        /// only one part: settings | sites | cloud | git | apps
+        /// only one part: settings | sites | cloud | git | apps | plugins
         #[arg(long)]
         only: Option<String>,
     },
@@ -555,6 +610,7 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        Some(Cmd::Plugin { action }) => plugin_cmd(&home, cfg, action),
         Some(Cmd::Backup { action }) => {
             use bastion_core::backup::{self, Part};
             let folder = cfg.backup.folder(&home);
@@ -591,7 +647,9 @@ fn main() -> Result<()> {
                         None => set.info.parts.clone(),
                         Some(o) => {
                             vec![Part::ALL.into_iter().find(|p| p.id() == o).ok_or_else(|| {
-                                anyhow::anyhow!("--only takes settings, sites, cloud, git or apps")
+                                anyhow::anyhow!(
+                                    "--only takes settings, sites, cloud, git, apps or plugins"
+                                )
                             })?]
                         }
                     };
@@ -798,6 +856,184 @@ fn main() -> Result<()> {
     }
 }
 
+fn plugin_cmd(home: &Home, mut cfg: Config, action: Option<PluginCmd>) -> Result<()> {
+    use bastion_core::{daemon, plugins};
+    use std::io::{IsTerminal, Write};
+    let root = bastion_core::selfupdate::uid() == 0;
+    let known = |cfg: &Config, n: &str| -> Result<plugins::Installed> {
+        cfg.plugins
+            .get(n)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no plugin called '{n}'"))
+    };
+    let show = |c: &plugins::Candidate| {
+        let m = &c.manifest;
+        println!("{} {} ({}): {}", m.name, m.version, c.kind.title(), m.about);
+        println!(
+            "{}",
+            if c.kind == plugins::Kind::Native {
+                "A native program: nothing holds it back. It says it wants to:"
+            } else {
+                "In a sandbox. It may:"
+            }
+        );
+        if m.permissions.is_empty() {
+            println!("  - nothing outside its own section");
+        }
+        for p in &m.permissions {
+            match p.parse::<plugins::Perm>() {
+                Ok(p) => {
+                    let (words, big) = p.words(root);
+                    println!("  {} {words}", if big { "!" } else { "-" });
+                }
+                Err(_) => println!("  ! {p}"),
+            }
+        }
+    };
+    let agree = |yes: bool| -> Result<()> {
+        if yes {
+            return Ok(());
+        }
+        if !std::io::stdin().is_terminal() {
+            anyhow::bail!("add --yes to agree to this");
+        }
+        print!("Install it? [y/N] ");
+        std::io::stdout().flush()?;
+        let mut s = String::new();
+        std::io::stdin().read_line(&mut s)?;
+        if !s.trim().eq_ignore_ascii_case("y") {
+            anyhow::bail!("nothing was installed");
+        }
+        Ok(())
+    };
+    let put = |cfg: &mut Config, c: &plugins::Candidate| -> Result<()> {
+        let m = plugins::install(home, cfg, c)?;
+        plugins::old_settings(home, cfg, &c.manifest.id);
+        cfg.save(home)?;
+        daemon::start(home)?;
+        println!("{m}");
+        Ok(())
+    };
+    match action {
+        None | Some(PluginCmd::List) => {
+            for p in &cfg.plugins.list {
+                println!(
+                    "{:<16} {:<10} {:<10} {:<4} {}",
+                    p.name,
+                    p.version,
+                    p.kind.title(),
+                    if p.enabled { "on" } else { "off" },
+                    p.source
+                );
+            }
+            for p in plugins::problems(home, &cfg) {
+                println!("! {p}");
+            }
+        }
+        Some(PluginCmd::Add { from, yes }) => {
+            let c = plugins::fetch(home, &from)?;
+            show(&c);
+            if c.must_ask(&cfg) {
+                agree(yes)?;
+            }
+            put(&mut cfg, &c)?;
+        }
+        Some(PluginCmd::Update { name, yes }) => {
+            if let Some(n) = &name {
+                known(&cfg, n)?;
+            }
+            for p in cfg.plugins.list.clone() {
+                if name.as_ref().is_some_and(|n| *n != p.name) {
+                    continue;
+                }
+                let c = plugins::fetch(home, &p.source)?;
+                if c.manifest.id != p.name {
+                    anyhow::bail!("{} is now another plugin", p.source);
+                }
+                if c.sha256 == p.sha256 && p.bytes(home).is_ok() {
+                    println!("{} {} is the newest", p.name, p.version);
+                    continue;
+                }
+                if c.must_ask(&cfg) {
+                    show(&c);
+                    agree(yes)?;
+                }
+                put(&mut cfg, &c)?;
+            }
+        }
+        Some(PluginCmd::Remove { name, data }) => {
+            known(&cfg, &name)?;
+            plugins::uninstall(home, &name, data)?;
+            println!("{name} removed");
+        }
+        Some(PluginCmd::On { name }) => {
+            println!("{}", plugins::switch(home, &name, true)?);
+            daemon::start(home)?;
+        }
+        Some(PluginCmd::Off { name }) => println!("{}", plugins::switch(home, &name, false)?),
+        Some(PluginCmd::Set { name, key, value }) => {
+            let m = known(&cfg, &name)?.manifest(home)?;
+            if !m.settings.iter().any(|s| s.key == key) {
+                let all: Vec<&str> = m.settings.iter().map(|s| s.key.as_str()).collect();
+                anyhow::bail!("{name} has these settings: {}", all.join(", "));
+            }
+            if let Some(p) = cfg.plugins.list.iter_mut().find(|p| p.name == name) {
+                p.settings.insert(key, value);
+            }
+            cfg.save(home)?;
+        }
+        Some(PluginCmd::Log { name }) => {
+            known(&cfg, &name)?;
+            for l in plugins::tail(home, &name, 200) {
+                println!("{l}");
+            }
+        }
+        Some(PluginCmd::New { folder }) => println!("{}", plugins::scaffold(&folder)?),
+        Some(PluginCmd::Check { file }) => {
+            let c = plugins::fetch(home, &file)?;
+            show(&c);
+            // in a place of its own, and without what would change this machine's setup
+            let tmp = Home {
+                root: home.root.join("build").join("plugin-check"),
+            };
+            let _ = std::fs::remove_dir_all(&tmp.root);
+            tmp.ensure()?;
+            let r = (|| -> Result<()> {
+                let mut one = Config::default();
+                plugins::install(&tmp, &mut one, &c)?;
+                let mut p = one.plugins.list.remove(0);
+                p.permissions
+                    .retain(|p| p != "service" && p != "publish" && !p.starts_with("write:"));
+                let (screen, _wishes) = std::sync::mpsc::channel();
+                let (mut g, _) = plugins::live::Guest::load(
+                    &tmp,
+                    &p,
+                    Default::default(),
+                    Some(screen),
+                    Default::default(),
+                )?;
+                use bastion_plugin::proto::{Event, Ui};
+                g.handle(&Event::Start)?;
+                let v = g.handle(&Event::View {
+                    ui: Ui {
+                        width: 100,
+                        height: 30,
+                        ..Default::default()
+                    },
+                })?;
+                println!("\n{}", serde_json::to_string_pretty(&v)?);
+                for l in plugins::tail(&tmp, &p.name, 50) {
+                    println!("log: {l}");
+                }
+                Ok(())
+            })();
+            let _ = std::fs::remove_dir_all(&tmp.root);
+            r?;
+        }
+    }
+    Ok(())
+}
+
 fn run_tui(home: Home, cfg: Config) -> Result<()> {
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
@@ -817,7 +1053,9 @@ fn run_tui(home: Home, cfg: Config) -> Result<()> {
         while !app.quit {
             app.tick();
             terminal.draw(|f| app.draw(f))?;
-            if event::poll(Duration::from_millis(100))? {
+            // a plugin answers from its own thread: show it soon
+            let wait = if plugins::waiting(&app) { 15 } else { 100 };
+            if event::poll(Duration::from_millis(wait))? {
                 match event::read()? {
                     Event::Key(k) => app.key(k),
                     Event::Paste(s) => app.paste(&s),

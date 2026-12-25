@@ -124,6 +124,7 @@ pub fn has_work(cfg: &Config) -> bool {
         || cfg.router.on()
         || cfg.stalwart.ready()
         || cfg.backup.on()
+        || crate::plugins::has_work(cfg)
         // something has to close them when their time is over
         || cfg.ports.iter().any(|e| e.active() && e.until != 0)
 }
@@ -317,6 +318,8 @@ pub fn run(h: &Home) -> Result<()> {
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
     });
+    let home = h.clone();
+    std::thread::spawn(move || crate::plugins::live::background(&home));
     // an update may have changed how the proxy's settings are written
     if matches!(Service::Rpxy.status(h), Status::Running(_))
         && let Ok(cfg) = Config::load(h)

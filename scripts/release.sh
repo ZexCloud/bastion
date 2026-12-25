@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build static linux x86_64 + aarch64 and publish ONE GitHub pre-release holding everything:
 #   tarballs (both arches), .deb (amd64, arm64), Arch .pkg.tar.zst (x86_64),
+#   the example plugins (WebAssembly for every machine, native for both arches),
 #   PKGBUILD (prebuilt, checksummed) and PKGBUILD-git (builds from source), SHA256SUMS.
 # usage: scripts/release.sh v0.5.0 "notes"
 set -euo pipefail
@@ -8,6 +9,11 @@ tag=$1; notes=${2:-"Pre-release build for testing."}
 ver=${tag#v}
 out=dist/$tag; rm -rf "$out"; mkdir -p "$out"
 desc="TUI control panel for a headless server: proxies, WireGuard, DNS, git host, terminal"
+
+cargo build --release --target wasm32-unknown-unknown -p plugin-services -p plugin-pulse
+for p in services pulse; do
+  cp target/wasm32-unknown-unknown/release/plugin-$p.wasm "$out/"
+done
 
 for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
   cargo build --release --target $t
@@ -17,6 +23,8 @@ for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
   d=$(mktemp -d); cp $bin/bastion $bin/bst README.md LICENSE "$d"
   tar czf "$out/bastion-$tag-linux-$arch.tar.gz" -C "$d" .
   rm -rf "$d"
+  # --- the native example plugin
+  cp $bin/plugin-pulse "$out/plugin-pulse-linux-$arch"
   # --- .deb
   case $arch in x86_64) debarch=amd64;; aarch64) debarch=arm64;; esac
   d=$(mktemp -d)

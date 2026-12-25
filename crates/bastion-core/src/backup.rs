@@ -5,6 +5,7 @@
 //! * `stalwart/`: Stalwart's own backup of its database (mail, calendars, contacts, files)
 //! * `girust.tar.gz`: girust's own backup (repositories and database)
 //! * `apps/`: the data of the apps in containers
+//! * `plugins.tar.gz`: the plugins and what they keep
 //! * `backup.json`: written last; a folder without it is unfinished
 //!
 //! A restore never deletes: what was there is moved to `before-restore-…` first, and moved back when
@@ -98,15 +99,17 @@ pub enum Part {
     Cloud,
     Git,
     Apps,
+    Plugins,
 }
 
 impl Part {
-    pub const ALL: [Part; 5] = [
+    pub const ALL: [Part; 6] = [
         Self::Settings,
         Self::Sites,
         Self::Cloud,
         Self::Git,
         Self::Apps,
+        Self::Plugins,
     ];
     pub fn id(self) -> &'static str {
         match self {
@@ -115,6 +118,7 @@ impl Part {
             Self::Cloud => "cloud",
             Self::Git => "git",
             Self::Apps => "apps",
+            Self::Plugins => "plugins",
         }
     }
     pub fn title(self) -> &'static str {
@@ -124,6 +128,7 @@ impl Part {
             Self::Cloud => "Mail & Cloud",
             Self::Git => "git server",
             Self::Apps => "your apps",
+            Self::Plugins => "plugins",
         }
     }
     fn file(self) -> &'static str {
@@ -133,6 +138,7 @@ impl Part {
             Self::Cloud => "stalwart",
             Self::Git => "girust.tar.gz",
             Self::Apps => "apps",
+            Self::Plugins => "plugins.tar.gz",
         }
     }
 }
@@ -326,6 +332,9 @@ pub fn parts(h: &Home, cfg: &Config) -> Vec<Part> {
     if !cfg.containers.apps.is_empty() {
         v.push(Part::Apps);
     }
+    if !cfg.plugins.list.is_empty() {
+        v.push(Part::Plugins);
+    }
     v
 }
 
@@ -414,6 +423,7 @@ fn make(h: &Home, cfg: &Config) -> Result<Set> {
             Part::Git => size(&cfg.girust.data_path(h)),
             // only the engine knows
             Part::Apps => 0,
+            Part::Plugins => size(&h.root.join("plugins")),
         })
         .sum::<u64>()
         + (50 << 20);
@@ -452,6 +462,7 @@ fn make(h: &Home, cfg: &Config) -> Result<Set> {
                     .girust
                     .admin(h, &["backup", "--out", &out.to_string_lossy()])
                     .map(|_| ()),
+                Part::Plugins => pack(&out, &h.root, &["plugins"]),
                 Part::Apps => private_dir(&out).and_then(|_| crate::apps::save_all(cfg, &out)),
             };
             match r {
@@ -783,6 +794,7 @@ fn put_back(
     aside: &mut Aside,
 ) -> Result<()> {
     let mut cfg = Config::load(h)?;
+    let here = cfg.plugins.list.clone();
     if want.contains(&Part::Settings) {
         for n in &SETTINGS {
             // a copy, since the settings file must never be missing
@@ -894,7 +906,18 @@ fn put_back(
         crate::apps::load_all(&mut cfg, &set.path.join(Part::Apps.file()))?;
         crate::apps::sync_rows(&mut cfg);
     }
-    if [Part::Settings, Part::Cloud, Part::Apps]
+    if want.contains(&Part::Plugins) {
+        for p in &here {
+            crate::plugins::service::stop_all(h, &p.name);
+        }
+        aside.take(&h.root.join("plugins"))?;
+        unpack(&set.path.join(Part::Plugins.file()), &h.root)?;
+        cfg.plugins = old.plugins.clone();
+    } else {
+        // the files that are there stay the ones in use
+        cfg.plugins.list = here;
+    }
+    if [Part::Settings, Part::Cloud, Part::Apps, Part::Plugins]
         .iter()
         .any(|p| want.contains(p))
     {

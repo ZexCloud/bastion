@@ -145,6 +145,10 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::Engine => crate::containers::submit_engine(app, form),
         FormId::SudoDocker => crate::containers::submit_sudo(app, form),
         FormId::RemoveApp(n) => crate::containers::submit_remove(app, n, form),
+        FormId::PluginAdd => crate::plugins::submit_add(app, form),
+        FormId::PluginSettings(p) => crate::plugins::submit_settings(app, p, form),
+        FormId::RemovePlugin(p) => crate::plugins::submit_remove(app, p, form),
+        FormId::Plugin(p, id, keys) => crate::plugins::submit_form(app, p, id, keys, form),
         FormId::NewFolder => crate::files::submit_folder(app, form),
         FormId::PutFile => crate::files::submit_put(app, form),
         FormId::GetFile(i) => crate::files::submit_get(app, i, form),
@@ -235,6 +239,7 @@ pub fn run_action(app: &mut App, a: Action) {
         }
         Action::Restore(set, want) => crate::backups::restore(app, *set, want),
         Action::MailSwitch(on) => crate::mail::switch(app, on),
+        Action::Plugin(p, id) => crate::plugins::confirmed(app, &p, id),
         Action::TidyImages => crate::containers::tidy(app),
         Action::DeleteFile(name) => crate::files::delete(app, name),
         Action::DeleteMailAccount(id) => crate::mail::delete(app, id),

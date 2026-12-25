@@ -26,6 +26,7 @@ pub mod mailout;
 pub mod nameserver;
 pub mod netinfo;
 pub mod paths;
+pub mod plugins;
 pub mod ports;
 pub mod procs;
 pub mod proof;

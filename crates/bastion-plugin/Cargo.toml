@@ -1,0 +1,19 @@
+[package]
+license.workspace = true
+repository.workspace = true
+name = "bastion-plugin"
+description = "Write plugins (new sections) for the Bastion server dashboard, as sandboxed WebAssembly or as native Rust"
+version.workspace = true
+edition.workspace = true
+
+[features]
+# draw the whole section yourself with ratatui
+ratatui = ["dep:ratatui"]
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
+ratatui = { version = "0.30.2", default-features = false, optional = true }
+
+[lints]
+workspace = true

@@ -27,16 +27,21 @@ pub enum Module {
     Files,
     Git,
     Containers,
+    Plugins,
+    /// the section of a plugin, by its place in the settings
+    Plugin(usize),
 }
 
 impl Module {
-    pub const ALL: [Module; 6] = [
+    /// Bastion's own; plugins add more, see [`App::modules`].
+    pub const ALL: [Module; 7] = [
         Self::Networking,
         Self::Terminal,
         Self::Mail,
         Self::Files,
         Self::Git,
         Self::Containers,
+        Self::Plugins,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -46,6 +51,7 @@ impl Module {
             Self::Files => "Files",
             Self::Git => "Git",
             Self::Containers => "Containers",
+            Self::Plugins | Self::Plugin(_) => "Plugins",
         }
     }
     pub fn icon(self) -> &'static str {
@@ -56,6 +62,7 @@ impl Module {
             Self::Files => "▤",
             Self::Git => "⑂",
             Self::Containers => "▦",
+            Self::Plugins | Self::Plugin(_) => "✚",
         }
     }
 }
@@ -123,6 +130,12 @@ pub enum FormId {
     Container(Option<usize>),
     Engine,
     SudoDocker,
+    PluginAdd,
+    /// the plugin's id
+    PluginSettings(String),
+    RemovePlugin(String),
+    /// a form a plugin opened: its id, the form's id, the fields' keys
+    Plugin(String, String, Vec<String>),
     /// the app's name
     RemoveApp(String),
     PutFile,
@@ -178,6 +191,8 @@ pub enum Action {
     DeleteMailAccount(String),
     DeleteFile(String),
     TidyImages,
+    /// a question a plugin asked: its id, the question's id
+    Plugin(String, String),
     /// mail with the outside world on or off
     MailSwitch(bool),
     Restore(
@@ -204,6 +219,10 @@ pub enum Modal {
     Router(usize),
     /// the ready-made apps
     Ready(usize),
+    /// plugins that come with Bastion
+    PluginReady(usize),
+    /// may this plugin be installed?
+    PluginAsk(Box<bastion_core::plugins::Candidate>),
     /// backups (`B`), with the selected one
     Backups(usize),
     /// which group to look at (`g`)
@@ -255,6 +274,7 @@ pub struct App {
     pub mail: crate::mail::MailView,
     pub files: crate::files::FilesView,
     pub boxes: crate::containers::View,
+    pub plugs: crate::plugins::Plugs,
     pub iface_grep: bastion_core::filter::Grep,
     pub tunnels: Vec<bastion_core::tunnels::Tunnel>,
     pub tunnels_polled: Instant,
@@ -328,6 +348,8 @@ pub enum Job {
     },
     /// an app in a container that could not be set up, and why
     AppFailed(String, String),
+    /// a plugin was fetched and looked at
+    Plugin(Box<bastion_core::plugins::Candidate>),
     /// a folder of an account, and what to say about what was done in it
     Files(
         bastion_core::files::Place,
@@ -400,6 +422,7 @@ impl App {
             mail: Default::default(),
             files: Default::default(),
             boxes: Default::default(),
+            plugs: Default::default(),
             ifaces: vec![],
             rates: HashMap::new(),
             hist: HashMap::new(),
@@ -607,6 +630,7 @@ impl App {
                     }
                 },
                 Job::Zones { .. } | Job::Recs { .. } => {}
+                Job::Plugin(c) => crate::plugins::fetched(self, *c),
                 Job::AppFailed(name, why) => crate::containers::failed(self, name, why),
                 Job::Files(at, r, msg) => crate::files::loaded(self, at, r, msg),
                 Job::MailReady(c) => crate::mail::ready(self, *c),
@@ -667,6 +691,7 @@ impl App {
         if self.module == Module::Containers {
             crate::containers::tick(self);
         }
+        crate::plugins::tick(self);
         if self.module == Module::Files && self.modal_is_none() {
             crate::files::autoload(self);
         }
@@ -793,6 +818,14 @@ impl App {
                 crate::containers::key_ready(self, sel, k);
                 return;
             }
+            Modal::PluginReady(sel) => {
+                crate::plugins::key_ready(self, sel, k);
+                return;
+            }
+            Modal::PluginAsk(c) => {
+                crate::plugins::key_ask(self, c, k);
+                return;
+            }
             Modal::Backups(sel) => {
                 crate::backups::key(self, sel, k);
                 return;
@@ -876,7 +909,7 @@ impl App {
 
         // global module switching works everywhere, even inside the terminal
         if let KeyCode::F(n) = k.code {
-            if let Some(m) = Module::ALL.get(n as usize - 1) {
+            if let Some(m) = self.modules().get(n as usize - 1) {
                 self.module = *m;
             }
             return;
@@ -952,7 +985,9 @@ impl App {
             Module::Mail => crate::mail::key(self, k),
             Module::Files => crate::files::key(self, k),
             Module::Containers => crate::containers::key(self, k),
-            _ => {}
+            Module::Plugins => crate::plugins::key(self, k),
+            Module::Plugin(_) => crate::plugins::key_section(self, k),
+            Module::Terminal => {}
         }
     }
 
@@ -994,8 +1029,22 @@ impl App {
     }
 
     fn cycle(&mut self, d: i32) {
-        let i = Module::ALL.iter().position(|m| *m == self.module).unwrap() as i32;
-        self.module = Module::ALL[((i + d).rem_euclid(Module::ALL.len() as i32)) as usize];
+        let all = self.modules();
+        let i = all.iter().position(|m| *m == self.module).unwrap_or(0) as i32;
+        self.module = all[((i + d).rem_euclid(all.len() as i32)) as usize];
+    }
+
+    /// Every section, in the order of the sidebar and the F keys.
+    pub fn modules(&self) -> Vec<Module> {
+        let plugins = self.cfg.plugins.list.iter().enumerate();
+        Module::ALL
+            .into_iter()
+            .chain(
+                plugins
+                    .filter(|(_, p)| p.enabled)
+                    .map(|(i, _)| Module::Plugin(i)),
+            )
+            .collect()
     }
 
     pub fn paste(&mut self, s: &str) {
@@ -1022,7 +1071,7 @@ impl App {
         self.header(f, rows[0]);
         let cols = Layout::horizontal([Constraint::Length(26), Constraint::Min(20)]).split(rows[1]);
         // goals keep a little spare room for future ones; the rest shows system resources
-        let goals_h = (Module::ALL.len() as u16 + 3).min(cols[0].height);
+        let goals_h = (self.modules().len() as u16 + 3).min(cols[0].height);
         let side =
             Layout::vertical([Constraint::Length(goals_h), Constraint::Min(0)]).split(cols[0]);
         self.sidebar(f, side[0]);
@@ -1035,6 +1084,8 @@ impl App {
             Module::Mail => crate::mail::draw(self, f, cols[1]),
             Module::Files => crate::files::draw(self, f, cols[1]),
             Module::Containers => crate::containers::draw(self, f, cols[1]),
+            Module::Plugins => crate::plugins::draw(self, f, cols[1]),
+            Module::Plugin(_) => crate::plugins::draw_section(self, f, cols[1]),
             Module::Terminal => {
                 let c = self.cfg.clone();
                 self.terms.draw(f, cols[1], &c)
@@ -1090,6 +1141,8 @@ impl App {
             Modal::Guide => crate::guide::draw(self, f, area),
             Modal::Health(sel) => crate::health::draw(self, f, area, *sel),
             Modal::Ready(sel) => crate::containers::draw_ready(f, area, *sel),
+            Modal::PluginReady(sel) => crate::plugins::draw_ready(f, area, *sel),
+            Modal::PluginAsk(c) => crate::plugins::draw_ask(self, f, area, c),
             Modal::Backups(sel) => crate::backups::draw(self, f, area, *sel),
             Modal::Router(sel) => net::router::draw(self, f, area, *sel),
             Modal::Groups(sel) => net::groups::draw_modal(self, f, area, *sel),
@@ -1180,7 +1233,9 @@ impl App {
     }
 
     fn sidebar(&self, f: &mut Frame, r: Rect) {
-        let items: Vec<ListItem> = Module::ALL
+        let all = self.modules();
+        let w = if all.len() > 9 { 3 } else { 2 };
+        let items: Vec<ListItem> = all
             .iter()
             .enumerate()
             .map(|(i, m)| {
@@ -1190,14 +1245,28 @@ impl App {
                 } else {
                     Style::default().fg(text())
                 };
+                let name = match m {
+                    Module::Plugin(i) => {
+                        let (icon, name) = crate::plugins::title(self, *i);
+                        format!("{icon} {name}")
+                    }
+                    m => format!("{} {}", m.icon(), m.title()),
+                };
+                let key = if i < 12 {
+                    format!(" F{:<w$}", i + 1)
+                } else {
+                    " ".repeat(w + 2)
+                };
                 ListItem::new(Line::from(vec![
-                    Span::styled(format!(" F{} ", i + 1), dim()),
-                    Span::styled(format!("{} {}", m.icon(), m.title()), style),
+                    Span::styled(key, dim()),
+                    Span::styled(name, style),
                 ]))
                 .style(if on { selected() } else { Style::default() })
             })
             .collect();
+        // keeps the current one in sight when there are many
         let mut st = ListState::default();
+        st.select(all.iter().position(|m| *m == self.module));
         f.render_stateful_widget(List::new(items).block(panel("Goals", false)), r, &mut st);
     }
 
@@ -1316,7 +1385,7 @@ impl App {
             if self.module == Module::Terminal {
                 return f.render_widget(
                     Paragraph::new(hints(&[
-                        ("F1-F6", "leave terminal (sessions keep running)"),
+                        ("F keys", "leave terminal (sessions keep running)"),
                         ("Alt+↑/↓", "prev/next goal"),
                         ("Alt+←/→", "switch tab"),
                     ]))
@@ -1328,7 +1397,7 @@ impl App {
                 ("?", "guide"),
                 ("!", "health"),
                 ("B", "backups"),
-                ("F1-F6", "goals"),
+                ("F keys", "goals"),
                 ("Tab/⇧Tab", "goal"),
                 ("T", "theme"),
                 ("U", "updates"),
