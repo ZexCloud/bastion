@@ -25,7 +25,7 @@ pub fn open(app: &mut App) {
     app.modal = Modal::Backups(0);
 }
 
-fn sets(app: &App) -> Vec<Set> {
+pub fn sets(app: &App) -> Vec<Set> {
     let mut v = backup::list(&app.cfg.backup.folder(&app.home));
     // those only on the second drive, e.g. after moving to a new machine
     if !app.cfg.backup.copy_to.is_empty() {
@@ -81,6 +81,7 @@ pub fn key(app: &mut App, sel: usize, k: KeyEvent) {
                 });
             }
         }
+        KeyCode::Char('o') => app.modal = Modal::Remotes(0),
         KeyCode::Char('p') => {
             let b = &app.cfg.backup;
             app.modal = Modal::Form(
@@ -107,6 +108,11 @@ pub fn key(app: &mut App, sel: usize, k: KeyEvent) {
                             "Folder",
                             &b.folder,
                             "empty = 'backups' in Bastion's own folder",
+                        ),
+                        Field::text(
+                            "Password",
+                            &b.password,
+                            "locks copies on other devices; write it down · empty = not locked",
                         ),
                     ],
                 ),
@@ -144,6 +150,7 @@ pub fn submit_settings(app: &mut App, f: &mut Form) -> Result<()> {
         keep: num(1, "keep")?,
         hour: num(2, "the hour")?.min(255) as u8,
         folder: f.get(3).trim_end_matches('/').to_string(),
+        password: f.get(4).to_string(),
         ..app.cfg.backup.clone()
     };
     b.validate()?;
@@ -238,6 +245,29 @@ pub fn draw(app: &App, f: &mut Frame, area: Rect, sel: usize) {
             dim(),
         )),
     ];
+    let newest = v.first().map(|s| s.name.clone());
+    let (all, have) = (
+        b.remotes.iter().filter(|r| !r.off).count(),
+        b.remotes
+            .iter()
+            .filter(|r| !r.off)
+            .filter(|r| {
+                st.remotes
+                    .get(&r.name)
+                    .is_some_and(|s| Some(&s.last) == newest.as_ref())
+            })
+            .count(),
+    );
+    l.push(Line::from(vec![
+        Span::styled("  Other devices: ", dim()),
+        match all {
+            0 => Span::styled("none (o): over SSH, Windows shares, WebDAV, S3 ...", dim()),
+            _ => Span::styled(
+                format!("{have} of {all} have the newest one (o)"),
+                Style::default().fg(if have == all { good() } else { warn() }),
+            ),
+        },
+    ]));
     if app.busy.is_some() {
         l.push(Line::from(Span::styled("  working…", bold(accent()))));
     }
@@ -251,7 +281,7 @@ pub fn draw(app: &App, f: &mut Frame, area: Rect, sel: usize) {
     }
     if backup::same_disk(&app.home, &app.cfg) {
         l.push(Line::from(Span::styled(
-            "  All of it is on one disk. If that fails, the backups go with it: connect a USB drive and set it under p.",
+            "  All of it is on one disk. If that fails, the backups go with it: press o to copy them to another device, or p for a USB drive.",
             Style::default().fg(warn()),
         )));
     }
@@ -286,7 +316,7 @@ pub fn draw(app: &App, f: &mut Frame, area: Rect, sel: usize) {
     }
     l.push(Line::raw(""));
     l.push(Line::from(Span::styled(
-        "  Backups contain your passwords, keys and mail, unencrypted. Keep the drive safe.",
+        "  The backups here and on a USB drive are not encrypted, and hold your passwords, keys and mail.",
         dim(),
     )));
     let w = 100.min(area.width);
@@ -314,6 +344,7 @@ pub fn draw(app: &App, f: &mut Frame, area: Rect, sel: usize) {
         Paragraph::new(hints(&[
             ("a", if b.on() { "switch off" } else { "switch on" }),
             ("b", "back up now"),
+            ("o", "other devices"),
             ("Enter", "bring back"),
             ("p", "settings"),
             ("Esc", "close"),

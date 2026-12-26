@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build static linux x86_64 + aarch64 and publish ONE GitHub pre-release holding everything:
 #   tarballs (both arches), .deb (amd64, arm64), Arch .pkg.tar.zst (x86_64),
+#   hickory-dns with encrypted DNS (both arches), which Bastion downloads when needed,
 #   PKGBUILD (prebuilt, checksummed) and PKGBUILD-git (builds from source), SHA256SUMS.
 # usage: scripts/release.sh v0.5.0 "notes"
 set -euo pipefail
@@ -9,9 +10,17 @@ ver=${tag#v}
 out=dist/$tag; rm -rf "$out"; mkdir -p "$out"
 desc="TUI control panel for a headless server: proxies, WireGuard, DNS, git host, terminal"
 
+# hickory-dns publishes no programs, and one built with its usual options has no encrypted DNS
+hickory=0.26.4
+export CC_x86_64_unknown_linux_musl=gcc CC_aarch64_unknown_linux_musl=aarch64-linux-gnu-gcc
+
 for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
   cargo build --release --target $t
   arch=${t%%-*}
+  CARGO_TARGET_DIR=target/hickory cargo install hickory-dns --version $hickory --locked --force \
+    --no-default-features --features resolver,blocklist,tls-ring,https-ring,webpki-roots \
+    --target $t --root target/hickory/$arch
+  cp target/hickory/$arch/bin/hickory-dns "$out/hickory-dns-linux-$arch"
   bin=target/$t/release
   # --- tarball
   d=$(mktemp -d); cp $bin/bastion $bin/bst README.md LICENSE "$d"
@@ -81,6 +90,11 @@ sx=$(sha256sum "$out/bastion-$tag-linux-x86_64.tar.gz" | cut -d' ' -f1)
 sa=$(sha256sum "$out/bastion-$tag-linux-aarch64.tar.gz" | cut -d' ' -f1)
 sed "s/@VER@/$ver/; s/@SHA_X86@/$sx/; s/@SHA_ARM@/$sa/" packaging/arch/PKGBUILD.in > "$out/PKGBUILD"
 cp packaging/arch/PKGBUILD-git "$out/PKGBUILD-git"
+
+# --- hickory-dns is theirs: its licences go with it
+for l in LICENSE-MIT LICENSE-APACHE; do
+  curl -fsSL "https://raw.githubusercontent.com/hickory-dns/hickory-dns/v$hickory/$l"; echo
+done > "$out/hickory-dns-LICENSES.txt"
 
 (cd "$out" && sha256sum * > SHA256SUMS)
 [ -z "${DRY_RUN:-}" ] || { echo "dry run: built $out"; exit 0; }

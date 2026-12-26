@@ -125,6 +125,7 @@ pub fn has_work(cfg: &Config) -> bool {
         || cfg.stalwart.ready()
         || cfg.backup.on()
         || crate::plugins::has_work(cfg)
+        || cfg.nameserver.home.on
         // something has to close them when their time is over
         || cfg.ports.iter().any(|e| e.active() && e.until != 0)
 }
@@ -199,6 +200,11 @@ pub fn tick(h: &Home) {
                 .and_then(|_| crate::mailout::tick(h, &cfg))
             {
                 println!("{} stalwart: {e:#}", stamp());
+            }
+            match crate::homedns::tick(h, &cfg) {
+                Ok(Some(m)) => println!("{} dns: {m}", stamp()),
+                Ok(None) => {}
+                Err(e) => println!("{} dns: {e:#}", stamp()),
             }
             let mut issued = false;
             for c in cfg.certs.iter().filter(|c| c.enabled) {

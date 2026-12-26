@@ -410,6 +410,11 @@ pub fn warnings(h: &Home, cfg: &Config) -> Vec<Issue> {
             .map(|p| issue(p, None)),
     );
     out.extend(
+        crate::homedns::problems(h, cfg)
+            .into_iter()
+            .map(|p| issue(p, None)),
+    );
+    out.extend(
         crate::backup::problems(h, cfg)
             .into_iter()
             .map(|p| issue(p, None)),

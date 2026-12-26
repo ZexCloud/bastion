@@ -155,17 +155,7 @@ pub fn install(svc: Service, src: Source, h: &Home) -> Result<String> {
 
 fn install_release(svc: Service, h: &Home) -> Result<String> {
     if svc == Service::Hickory {
-        // hickory publishes no binaries: its "release" is the crates.io version
-        let tmp = h.root.join("build").join(svc.id());
-        run(
-            Command::new("cargo")
-                .args(["install", "hickory-dns", "--locked", "--root"])
-                .arg(&tmp),
-            "cargo install hickory-dns",
-        )?;
-        place(&tmp.join("bin").join(svc.id()), h, svc)?;
-        let _ = std::fs::remove_dir_all(&tmp);
-        return finish(svc, h, "crates.io release (built here)");
+        return dns_release(h);
     }
     let arch = arch()?;
     let url = format!(
@@ -230,6 +220,59 @@ fn install_release(svc: Service, h: &Home) -> Result<String> {
     finish(svc, h, &format!("release {}{verified}", asset.tag))
 }
 
+/// In the note about where hickory-dns came from: this one speaks encrypted DNS.
+pub(crate) const DNS_MARK: &str = "encrypted DNS";
+const DNS_FEATURES: [&str; 3] = [
+    "--no-default-features",
+    "--features",
+    "resolver,blocklist,tls-ring,https-ring,webpki-roots",
+];
+
+/// hickory publishes no programs, so Bastion's own releases carry one.
+fn dns_release(h: &Home) -> Result<String> {
+    let svc = Service::Hickory;
+    let name = format!("hickory-dns-linux-{}", arch()?);
+    let base = std::env::var("BASTION_DNS_FROM").unwrap_or_else(|_| {
+        format!(
+            "https://github.com/{}/releases/download/v{}",
+            crate::selfupdate::REPO,
+            crate::selfupdate::current()
+        )
+    });
+    let get = |n: &str, to: &Path| {
+        run(
+            Command::new("curl")
+                .args(["-fsSL", "--retry", "3", "-o"])
+                .arg(to)
+                .arg("--url")
+                .arg(format!("{base}/{n}")),
+            "downloading hickory-dns",
+        )
+    };
+    let work = h.root.join("build").join("hickory-dl");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work)?;
+    let (bin, sums) = (work.join(&name), work.join("SHA256SUMS"));
+    get(&name, &bin)?;
+    get("SHA256SUMS", &sums)?;
+    let want = crate::selfupdate::sum_for(&std::fs::read_to_string(&sums)?, &name)
+        .context("no checksum was published for hickory-dns")?;
+    if sha256_hex(&bin)? != want {
+        bail!("checksum mismatch for {name}; not installing");
+    }
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))?;
+    let v = run(Command::new(&bin).arg("--version"), "hickory-dns")?;
+    place(&bin, h, svc)?;
+    let _ = std::fs::remove_dir_all(&work);
+    let v = v.split_whitespace().last().unwrap_or("?").to_string();
+    finish(
+        svc,
+        h,
+        &format!("release {v} with {DNS_MARK} · checksum ok"),
+    )
+}
+
 fn install_git(svc: Service, h: &Home) -> Result<String> {
     if !have("cargo") {
         bail!("building from source needs a Rust toolchain (cargo) on this machine");
@@ -250,12 +293,23 @@ fn install_git(svc: Service, h: &Home) -> Result<String> {
         Command::new("cargo")
             .args(["install", "--git", &url, "--locked", "--root"])
             .arg(&tmp)
+            .args(
+                (svc == Service::Hickory)
+                    .then_some(DNS_FEATURES)
+                    .into_iter()
+                    .flatten(),
+            )
             .arg(svc.package()),
         &format!("building {} from source", svc.id()),
     )?;
     place(&tmp.join("bin").join(svc.id()), h, svc)?;
     let _ = std::fs::remove_dir_all(&tmp);
-    finish(svc, h, &format!("git {rev} (built here)"))
+    let with = if svc == Service::Hickory {
+        format!(" with {DNS_MARK}")
+    } else {
+        String::new()
+    };
+    finish(svc, h, &format!("git {rev}{with} (built here)"))
 }
 
 /// girust embeds its web app, which needs Node to build: without it the server still works

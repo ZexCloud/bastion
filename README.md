@@ -65,7 +65,14 @@ Inside the terminal goal every key goes to the program; `Alt+←/→` switches t
 * Bringing a WireGuard tunnel up uses the kernel through `wg-quick` and needs root. A pure-Rust userspace backend
   (boringtun) is planned. Applying DNS to the system also needs root.
 * Downloading rpxy / rpxy-l4 shells out to `curl` and `tar`.
-* The DNS server is authoritative only for now (no forwarding/recursion, DNSSEC, DoT/DoH yet). `bastion install hickory-dns` compiles it with `cargo` because hickory publishes no binaries; needs a Rust toolchain on the server, or point it at an existing `hickory-dns` on PATH.
+* **DNS for your home** (DNS server tab, `f`): one form, and your devices get ads blocked and [OpenNIC](https://opennic.org) names (`.libre`, `.geek`, `.o` ...) found.
+  * Everything goes to the provider you choose (AdGuard, Mullvad, Quad9 ...), OpenNIC's endings go to OpenNIC's servers, and names you list (`lan=192.168.1.1`) to a server of yours.
+  * All of it is encrypted (DNS over TLS). That matters: many routers answer plain DNS themselves, whichever server it was meant for. Then nothing is blocked, OpenNIC names do not exist, and nothing tells you why. The Resolver tab says whether your network does that.
+  * The list of endings comes from OpenNIC and is checked once a day. An ending that exists on the ordinary internet, too, is never taken over.
+  * It only answers this machine, the home network and VPNs. It does not write down who looks up what.
+  * To use it, set this server's address (shown there) as DNS on your router or on a device. `t` tests it, `b` on the Resolver tab uses it on the server itself. From the shell: `bastion dns`, `bastion dns on | off`.
+  * While it is on, zones of your own on this server are only visible at home, too.
+* hickory-dns comes with Bastion's releases, as the project publishes no programs. `bastion install hickory-dns-git` builds it from source.
 * Port 53 needs root or `CAP_NET_BIND_SERVICE`.
 * Listening-port process names are only visible for processes you may inspect (run as root to see all).
 
@@ -304,10 +311,16 @@ reason is shown. From the shell: `bastion restart`, or `bastion restart girust` 
 * **What is in it:** Bastion's settings and certificates, the sites hosted here, everything in Mail & Cloud, the git server, and the data of your apps in containers. Not included: WireGuard's running state, apps you run yourself behind the proxy, and the server's operating system. Everything keeps running meanwhile; Stalwart and girust make consistent copies of themselves.
 * **Where:** one folder per backup in `~/.bastion/backups`; the last 7 are kept. That does not help when the disk fails, so set **Second copy** to a folder on another disk, e.g. a USB drive. When the drive is not connected, Bastion says so instead of writing somewhere else.
 * **Bringing back:** choose everything or one part. Nothing is deleted: what was there is moved to `~/.bastion/before-restore-...`, and moved back if the restore fails. Remove that folder when all is well.
+* **Other devices** (`o`): every backup can also go to another machine. `a` adds one; it is tried at once, and gets the newest backup.
+  * **SSH**: another Linux machine, a NAS, a storage box. The password is used once to put a key of Bastion's there, which may only move files, and is then forgotten.
+  * **Windows shares (SMB)**, **WebDAV** (Nextcloud, another Bastion's Files), **S3** (Backblaze, Hetzner, Garage, AWS ...), **FTP with TLS**, and with `rclone` installed everything that knows (Google Drive, Dropbox ...).
+  * The copies are **encrypted**. Bastion makes the password; write it down and keep it elsewhere, because without it nobody opens them (`w` shows it). The format is [age](https://age-encryption.org), so `age -d FILE | tar x` works without Bastion.
+  * As many are kept there as here. Only files Bastion made are ever deleted. A device that is off gets its copy when it is back.
+  * `Enter` shows the backups on a device and gets one here, to bring it back as usual. On a new server: add the device again, set the password under `p`, then `Enter`.
 * **On a new machine:** install Bastion, connect the drive and run `bastion backup restore /mnt/usb/bastion/bastion-20261223-030000`. Stalwart and girust are downloaded if needed. Folders of sites outside Bastion's own go back to where they were. The name's DNS follows by itself, the router ports too if Bastion looks after them.
-* **Keep it safe:** backups hold passwords, private keys and mail, and are not encrypted.
+* **Keep it safe:** backups hold passwords, private keys and mail. Here and on a USB drive they are not encrypted; the copies on other devices are.
 
-From the shell: `bastion backup now | list | on | off`, `bastion backup restore NAME [--only settings|sites|cloud|git|apps]`.
+From the shell: `bastion backup now | list | on | off`, `bastion backup restore NAME [--only settings|sites|cloud|git|apps]`, `bastion backup devices | send | fetch DEVICE [FILE]`.
 
 ## Host your own site: `n`
 

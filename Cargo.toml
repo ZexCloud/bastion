@@ -3,7 +3,7 @@ members = ["crates/bastion-core", "crates/bastion-plugin", "crates/bastion-tui"]
 resolver = "2"
 
 [workspace.package]
-version = "0.24.0"
+version = "0.25.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/ZexCloud/bastion"
@@ -20,6 +20,16 @@ opt-level = 3
 [profile.dev.package.wasmi_ir]
 opt-level = 3
 [profile.dev.package.wasmi_collections]
+opt-level = 3
+
+# opening an encrypted backup is slow on purpose, and very slow without optimisation
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
 opt-level = 3
 
 [workspace.lints.clippy]

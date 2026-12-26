@@ -23,10 +23,12 @@ toml = "1.2.3"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets", "getrandom"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tower-http = { version = "0.7.1", features = ["fs"] }
-tokio = { version = "1.55.0", features = ["rt-multi-thread", "net"] }
+tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "time", "io-util"] }
 percent-encoding = "2.3.2"
 wasmi = { version = "2", default-features = false, features = ["std", "validate", "stable", "auto-dispatch"] }
 bastion-plugin = { path = "../bastion-plugin" }
+age = { version = "0.13", default-features = false }
+smb2 = "0.45"
 
 [lints]
 workspace = true

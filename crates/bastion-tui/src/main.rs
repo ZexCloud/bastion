@@ -9,6 +9,7 @@ mod health;
 mod mail;
 mod net;
 mod plugins;
+mod remotes;
 mod restart;
 mod tabs;
 mod term;
@@ -113,6 +114,11 @@ enum Cmd {
         #[command(subcommand)]
         action: Option<PluginCmd>,
     },
+    /// The DNS server for your home: show and test it, switch it on or off
+    Dns {
+        #[command(subcommand)]
+        action: Option<DnsCmd>,
+    },
     /// Backups of settings, sites, Mail & Cloud and the git server
     Backup {
         #[command(subcommand)]
@@ -203,6 +209,20 @@ enum PluginCmd {
 }
 
 #[derive(Subcommand)]
+enum DnsCmd {
+    /// What goes where, and whether it works (default)
+    Test,
+    /// Answer the devices at home; `--provider AdGuard`, `--opennic no`
+    On {
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long, value_name = "yes|no")]
+        opennic: Option<String>,
+    },
+    Off,
+}
+
+#[derive(Subcommand)]
 enum BucketCmd {
     /// Show the buckets and their plugins (default)
     List,
@@ -240,6 +260,15 @@ enum BackupCmd {
     On,
     /// No more nightly ones
     Off,
+    /// Other devices that get copies, and how that went
+    Devices,
+    /// Copy the newest backup to the devices that do not have it, or to one
+    Send { device: Option<String> },
+    /// Show the backups on another device, or get one of them here
+    Fetch {
+        device: String,
+        file: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -441,6 +470,56 @@ fn main() -> Result<()> {
         Some(Cmd::Start { service }) => {
             let s = svc(&service)?;
             println!("{} running (pid {})", s.id(), s.start(&home, &cfg)?);
+            Ok(())
+        }
+        Some(Cmd::Dns { action }) => {
+            use bastion_core::{dns::PRESETS, homedns};
+            match action {
+                Some(DnsCmd::On { provider, opennic }) => {
+                    let d = &mut cfg.nameserver.home;
+                    if let Some(p) = provider {
+                        let Some(x) = PRESETS.iter().find(|x| x.name.eq_ignore_ascii_case(&p))
+                        else {
+                            let all: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
+                            anyhow::bail!("there are: {}", all.join(", "));
+                        };
+                        d.provider = x.name.into();
+                    }
+                    if let Some(o) = opennic {
+                        d.opennic = o == "yes";
+                    }
+                    d.on = true;
+                    cfg.save(&home)?;
+                    println!("{}", homedns::apply(&home, &cfg)?);
+                }
+                Some(DnsCmd::Off) => {
+                    cfg.nameserver.home.on = false;
+                    cfg.save(&home)?;
+                    println!("{}", homedns::apply(&home, &cfg)?);
+                }
+                None | Some(DnsCmd::Test) => {
+                    let d = &cfg.nameserver.home;
+                    if !d.on {
+                        println!("off; `bastion dns on` switches it on");
+                    } else {
+                        println!("everything → {}", d.preset().name);
+                        if d.opennic {
+                            println!("OpenNIC → {}", d.endings().join(" "));
+                        }
+                        for r in &d.rules {
+                            println!("{} → {}", r.zone, r.server);
+                        }
+                        for (what, ok, said) in homedns::check(&cfg) {
+                            println!("{} {what}: {said}", if ok { "✓" } else { "✗" });
+                        }
+                    }
+                    if homedns::intercepted() {
+                        println!(
+                            "! your router or provider answers plain DNS itself; only encrypted DNS gets through"
+                        );
+                    }
+                }
+            }
             Ok(())
         }
         Some(Cmd::Restart { service }) => {
@@ -676,6 +755,56 @@ fn main() -> Result<()> {
                     cfg.save(&home)?;
                     println!("off; the backups there are stay");
                 }
+                Some(BackupCmd::Devices) => {
+                    let st = backup::load_state(&home);
+                    if cfg.backup.remotes.is_empty() {
+                        println!("none yet; add them in the dashboard: B, then o");
+                    }
+                    for r in &cfg.backup.remotes {
+                        let s = st.remotes.get(&r.name).cloned().unwrap_or_default();
+                        println!(
+                            "{:<26} {}{}",
+                            r.name,
+                            r.place(),
+                            if r.off { "  (off)" } else { "" }
+                        );
+                        println!(
+                            "  {}",
+                            match (s.last.as_str(), s.error.as_str()) {
+                                ("", "") => "nothing there yet".into(),
+                                (l, "") => format!("has {l}"),
+                                (_, e) => format!("! {e}"),
+                            }
+                        );
+                    }
+                }
+                Some(BackupCmd::Send { device }) => {
+                    if let Some(d) = &device
+                        && !cfg.backup.remotes.iter().any(|r| r.name == *d)
+                    {
+                        anyhow::bail!("there is no device called '{d}'");
+                    }
+                    println!("{}", backup::send_now(&home, &cfg, device.as_deref())?)
+                }
+                Some(BackupCmd::Fetch { device, file }) => match file {
+                    Some(f) => {
+                        let s = backup::fetch(&home, &cfg, &device, &f)?;
+                        println!(
+                            "got it. To bring it back: bastion backup restore {}",
+                            s.name
+                        );
+                    }
+                    None => {
+                        let r = cfg.backup.remotes.iter().find(|r| r.name == device);
+                        let Some(r) = r else {
+                            anyhow::bail!("there is no device called '{device}'");
+                        };
+                        for f in r.list(&home)? {
+                            let size = bastion_core::netinfo::human_bytes(f.size);
+                            println!("{:<34} {size}", f.name);
+                        }
+                    }
+                },
                 Some(BackupCmd::Restore { backup, only }) => {
                     // a full path works on a new machine, too
                     let path = if backup.contains('/') {

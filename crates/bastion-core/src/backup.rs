@@ -8,6 +8,8 @@
 //! * `plugins.tar.gz`: the plugins and what they keep
 //! * `backup.json`: written last; a folder without it is unfinished
 //!
+//! Copies on other devices are the business of [`crate::remote`].
+//!
 //! A restore never deletes: what was there is moved to `before-restore-…` first, and moved back when
 //! something goes wrong.
 
@@ -16,6 +18,7 @@ use crate::{
     ddns::now,
     paths::Home,
     ports::Kind,
+    remote::{self, Remote},
     service::{Service, Status},
     stalwart::StalwartConfig,
 };
@@ -23,6 +26,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
@@ -42,6 +46,12 @@ pub struct BackupConfig {
     pub keep: usize,
     /// local time, 0-23
     pub hour: u8,
+    /// other devices that get a copy
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub remotes: Vec<Remote>,
+    /// locks the copies on other devices; empty = they can be read there
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub password: String,
 }
 
 impl Default for BackupConfig {
@@ -52,6 +62,8 @@ impl Default for BackupConfig {
             copy_to: String::new(),
             keep: 7,
             hour: 3,
+            remotes: vec![],
+            password: String::new(),
         }
     }
 }
@@ -173,6 +185,19 @@ pub struct State {
     pub error: String,
     /// why the second copy is missing
     pub copy_error: String,
+    /// by the name of the other device
+    pub remotes: BTreeMap<String, Sent>,
+}
+
+/// How it went with one other device.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sent {
+    /// the newest backup that is there
+    pub last: String,
+    pub ok_at: u64,
+    pub tried: u64,
+    pub error: String,
 }
 
 pub fn load_state(h: &Home) -> State {
@@ -295,13 +320,15 @@ fn unpack(from: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-const SETTINGS: [&str; 6] = [
+const SETTINGS: [&str; 7] = [
     "bastion.toml",
     "acme",
     "wireguard",
     "zones",
     "stalwart/mail.json",
     "stalwart/visitors",
+    // the key other devices know us by
+    "ssh",
 ];
 
 /// Folders of hosted sites that are not in Bastion's own place.
@@ -391,6 +418,10 @@ pub fn run(h: &Home, cfg: &Config) -> Result<String> {
                 Ok(false) => {}
                 Err(e) => m.push_str(&format!(" · NO second copy: {e:#}")),
             }
+            save_state(h, &st);
+            for l in send_to(h, cfg, &set, &mut st, |_| true) {
+                m.push_str(&format!(" · {l}"));
+            }
             Ok(m)
         }
         Err(e) => {
@@ -410,6 +441,10 @@ fn make(h: &Home, cfg: &Config) -> Result<Set> {
         let n = e.file_name().to_string_lossy().into_owned();
         if n.starts_with(PREFIX) && n.ends_with(".part") {
             let _ = std::fs::remove_dir_all(e.path());
+            let _ = std::fs::remove_file(e.path());
+        }
+        if n.strip_prefix("fetched-").is_some_and(remote::is_archive) {
+            let _ = std::fs::remove_file(e.path());
         }
     }
     let parts = parts(h, cfg);
@@ -617,8 +652,127 @@ fn copy(h: &Home, cfg: &Config, set: &Set) -> Result<bool> {
     Ok(true)
 }
 
+/// Bring a backup to the other devices `wanted` picks. One line for each.
+fn send_to(
+    h: &Home,
+    cfg: &Config,
+    set: &Set,
+    st: &mut State,
+    wanted: impl Fn(&Remote) -> bool,
+) -> Vec<String> {
+    let b = &cfg.backup;
+    st.remotes
+        .retain(|n, _| b.remotes.iter().any(|r| r.name == *n));
+    let to: Vec<&Remote> = b.remotes.iter().filter(|r| !r.off && wanted(r)).collect();
+    if to.is_empty() {
+        return vec![];
+    }
+    let end = if b.password.is_empty() { "" } else { ".age" };
+    let name = format!("{}.tar{end}", set.name);
+    let file = b.folder(h).join(format!("{name}.part"));
+    let packed = (|| {
+        if free(&b.folder(h)) < set.info.bytes + (20 << 20) {
+            bail!("no room in {} to pack it", b.folder(h).display());
+        }
+        remote::seal(&set.path, &file, &b.password)
+    })();
+    // an incomplete backup must not push out a complete one
+    let keep = if set.info.missed.is_empty() {
+        b.keep
+    } else {
+        0
+    };
+    let mut out = vec![];
+    for r in to {
+        let s = st.remotes.entry(r.name.clone()).or_default();
+        s.tried = now();
+        let sent = match &packed {
+            Ok(()) => r.send(h, &file, &name, keep),
+            Err(e) => Err(anyhow::anyhow!("{e:#}")),
+        };
+        out.push(match sent {
+            Ok(()) => {
+                (s.ok_at, s.last) = (now(), set.name.clone());
+                s.error.clear();
+                format!("copied to {}", r.name)
+            }
+            Err(e) => {
+                s.error = format!("{e:#}");
+                format!("NOT on {}: {e:#}", r.name)
+            }
+        });
+        save_state(h, st);
+    }
+    let _ = std::fs::remove_file(&file);
+    out
+}
+
+/// Send the newest backup to one device, or to all that do not have it.
+pub fn send_now(h: &Home, cfg: &Config, only: Option<&str>) -> Result<String> {
+    let _lock = lock(h)?;
+    let Some(set) = list(&cfg.backup.folder(h)).into_iter().next() else {
+        bail!("there is no backup yet: make one first (b)");
+    };
+    let mut st = load_state(h);
+    let had = st.clone();
+    let l = send_to(h, cfg, &set, &mut st, |r| match only {
+        Some(n) => r.name == n,
+        None => lacks(&had, r, &set.name),
+    });
+    if l.is_empty() {
+        return Ok("every device has the newest backup".into());
+    }
+    let m = l.join(" · ");
+    if m.contains("NOT on ") {
+        bail!("{m}");
+    }
+    Ok(m)
+}
+
+fn lacks(st: &State, r: &Remote, newest: &str) -> bool {
+    st.remotes.get(&r.name).is_none_or(|s| s.last != newest)
+}
+
+/// Get a backup from another device into the backup folder.
+pub fn fetch(h: &Home, cfg: &Config, from: &str, file: &str) -> Result<Set> {
+    h.ensure()?;
+    let _lock = lock(h)?;
+    let Some(r) = cfg.backup.remotes.iter().find(|r| r.name == from) else {
+        bail!("there is no device called '{from}'");
+    };
+    if !remote::is_archive(file) {
+        bail!("'{file}' is not a backup");
+    }
+    let folder = cfg.backup.folder(h);
+    private_dir(&folder)?;
+    let name = file.trim_end_matches(".age").trim_end_matches(".tar");
+    if let Some(s) = list(&folder).into_iter().find(|s| s.name == name) {
+        return Ok(s);
+    }
+    let Some(size) = r.list(h)?.iter().find(|f| f.name == file).map(|f| f.size) else {
+        bail!("{file} is not on {from} any more");
+    };
+    if free(&folder) < 2 * size + (20 << 20) {
+        bail!("not enough room in {}", folder.display());
+    }
+    // ends in .age or .tar, which says how to open it
+    let tmp = folder.join(format!("fetched-{file}"));
+    let got = r
+        .get(h, file, &tmp)
+        .and_then(|_| remote::unseal(&tmp, name, &folder, &cfg.backup.password));
+    let _ = std::fs::remove_file(&tmp);
+    let path = got?;
+    match list(&folder).into_iter().find(|s| s.path == path) {
+        Some(s) => Ok(s),
+        None => bail!("what came from {from} is not a finished backup"),
+    }
+}
+
 /// Is the second copy on the same disk as the first? Then it does not help when that disk dies.
 pub fn same_disk(h: &Home, cfg: &Config) -> bool {
+    if load_state(h).remotes.values().any(|s| s.ok_at > 0) {
+        return false;
+    }
     use std::os::unix::fs::MetadataExt;
     let dev = |p: &Path| std::fs::metadata(p).map(|m| m.dev()).ok();
     let data = dev(&h.root);
@@ -654,6 +808,24 @@ pub fn tick(h: &Home) {
             Ok(m) => m,
             Err(e) => format!("FAILED {e:#}"),
         };
+        println!("[{}] backup: {m}", now());
+        return;
+    }
+    // a device that was off gets its copy as soon as it is there again
+    let st = load_state(h);
+    let Some(newest) = list(&cfg.backup.folder(h)).into_iter().next() else {
+        return;
+    };
+    let waits = cfg.backup.remotes.iter().any(|r| {
+        !r.off
+            && lacks(&st, r, &newest.name)
+            && st
+                .remotes
+                .get(&r.name)
+                .is_none_or(|s| now().saturating_sub(s.tried) > 3600)
+    });
+    if waits {
+        let m = send_now(h, &cfg, None).unwrap_or_else(|e| format!("{e:#}"));
         println!("[{}] backup: {m}", now());
     }
 }
@@ -826,6 +998,11 @@ fn put_back(
             }
         }
         let now = std::mem::replace(&mut cfg, old.clone());
+        // from before there were other devices: where it may have come from just now
+        if cfg.backup.remotes.is_empty() {
+            cfg.backup.remotes = now.backup.remotes;
+            cfg.backup.password = now.backup.password;
+        }
         // the data that is there stays the one in use
         for a in &mut cfg.containers.apps {
             if let Some(n) = now.containers.apps.iter().find(|n| n.name == a.name) {
@@ -959,6 +1136,15 @@ pub fn problems(h: &Home, cfg: &Config) -> Vec<String> {
     }
     if !st.copy_error.is_empty() {
         v.push(format!("no second copy of the backup: {}", st.copy_error));
+    }
+    for r in cfg.backup.remotes.iter().filter(|r| !r.off) {
+        // one that is off at night is no problem as long as it gets its copy later
+        if let Some(s) = st.remotes.get(&r.name)
+            && !s.error.is_empty()
+            && now().saturating_sub(s.ok_at) > 36 * 3600
+        {
+            v.push(format!("the backup does not reach {}: {}", r.name, s.error));
+        }
     }
     v
 }

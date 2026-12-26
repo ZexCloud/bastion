@@ -255,6 +255,10 @@ impl Service {
             std::fs::create_dir_all(cfg.girust.data_path(h))?;
             cmd.arg("serve");
         }
+        if self == Self::Hickory {
+            // otherwise it writes down every name anybody looks up
+            cmd.arg("--quiet");
+        }
         if self == Self::Stalwart {
             // the addresses it tells apps and browsers
             cmd.env("STALWART_PUBLIC_URL", cfg.stalwart.public_url(cfg));

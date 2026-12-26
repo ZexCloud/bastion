@@ -449,6 +449,10 @@ pub fn blocked_port(h: &Home, cfg: &Config) -> Option<u16> {
         let shut = |p: &u16| !crate::check::answers(&format!("127.0.0.1:{p}"));
         wanted.extend(cfg.stalwart.mail_ports.all().iter().filter(|p| shut(p)));
     }
+    let ns = &cfg.nameserver;
+    if (ns.home.on || !ns.zones.is_empty()) && down(Service::Hickory) {
+        wanted.push(ns.listen_port);
+    }
     wanted.into_iter().find(|p| port_denied(*p))
 }
 
@@ -464,7 +468,12 @@ pub fn grant_low_ports(h: &Home, how: crate::selfupdate::Priv) -> Result<String>
     .map(Into::into)
     .into();
     let fixed = args.len();
-    for s in [Service::Rpxy, Service::RpxyL4, Service::Stalwart] {
+    for s in [
+        Service::Rpxy,
+        Service::RpxyL4,
+        Service::Stalwart,
+        Service::Hickory,
+    ] {
         if let Some(b) = s.binary(h) {
             args.push(std::fs::canonicalize(b)?.into());
         }
@@ -475,7 +484,7 @@ pub fn grant_low_ports(h: &Home, how: crate::selfupdate::Priv) -> Result<String>
     crate::selfupdate::sudo_run(&args, how).context(
         "could not allow the low ports (is setcap installed? package libcap2-bin or libcap)",
     )?;
-    Ok("the proxies may now use ports 80 and 443".into())
+    Ok("the programs may now use ports below 1024, like 53, 80 and 443".into())
 }
 
 fn start_instance(h: &Home, i: &Instance) -> Result<u32> {

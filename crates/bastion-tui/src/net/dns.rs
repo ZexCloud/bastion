@@ -96,17 +96,57 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         .header(head)
         .row_highlight_style(selected())
         .block(panel(
-            "Resolver for this machine   Enter choose · c custom · t DNS-over-TLS · a apply",
+            "Resolver for this machine   Enter choose · b Bastion's own · c custom · t DNS-over-TLS · a apply",
             true,
         )),
         rows[1],
         &mut app.sel_preset,
     );
 
-    f.render_widget(Paragraph::new(vec![
-        Line::from(Span::styled(" Name server (authoritative + recursive) is the next goal here.", bold(text()))),
-        Line::from(Span::styled(" Plan: hickory-dns, pure Rust. Zones, records, DNSSEC, and per-client resolver rules, edited from this screen.", dim())),
-    ]).block(panel("Be a DNS server  ○ planned", false)), rows[2]);
+    let caught = app
+        .dns_caught
+        .get_or_insert_with(|| {
+            let c = std::sync::Arc::new(std::sync::OnceLock::new());
+            let t = c.clone();
+            std::thread::spawn(move || t.set(bastion_core::homedns::intercepted()));
+            c
+        })
+        .get()
+        .copied();
+    let l = match caught {
+        None => vec![Line::styled(" looking…", dim())],
+        Some(false) => vec![
+            Line::styled(
+                " ✓ Plain DNS reaches the server it is meant for.",
+                Style::default().fg(good()),
+            ),
+            Line::styled(
+                " It can still be read on the way; DNS-over-TLS cannot.",
+                dim(),
+            ),
+        ],
+        Some(true) => vec![
+            Line::styled(
+                " ! Your router or provider answers all plain DNS itself, whichever server you choose above.",
+                bold(warn()),
+            ),
+            Line::raw(if Backend::detect() == Backend::SystemdResolved {
+                " Only encrypted DNS gets through: switch on DNS-over-TLS (t), or let Bastion do it for"
+            } else {
+                " Only encrypted DNS gets through, which this machine cannot do by itself. Bastion can, for"
+            }),
+            Line::raw(
+                " all your devices: DNS server tab, f. Then b here uses it on this machine, too.",
+            ),
+        ],
+    };
+    f.render_widget(
+        Paragraph::new(l).block(panel(
+            "Does the network leave DNS alone?",
+            caught == Some(true),
+        )),
+        rows[2],
+    );
 }
 
 pub fn key(app: &mut App, k: KeyEvent) {
@@ -124,6 +164,22 @@ pub fn key(app: &mut App, k: KeyEvent) {
                     true,
                 );
             }
+        }
+        KeyCode::Char('b') => {
+            let ns = &app.cfg.nameserver;
+            if !ns.home.on || ns.listen_port != 53 {
+                return app.say("set it up first: DNS server tab, f (on port 53)", false);
+            }
+            // the second one is asked when Bastion's does not answer
+            let spare = ns.home.preset().servers[0].to_string();
+            app.cfg.dns.servers = vec!["127.0.0.1".into(), spare];
+            app.cfg.dns.preset = String::new();
+            app.cfg.dns.dot = false;
+            app.save();
+            app.say(
+                "Bastion's own DNS chosen · press a to apply it to this machine",
+                true,
+            );
         }
         KeyCode::Char('t') => {
             app.cfg.dns.dot = !app.cfg.dns.dot;

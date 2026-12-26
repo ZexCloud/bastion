@@ -122,6 +122,7 @@ pub enum FormId {
     NsZone,
     NsRecord(usize, Option<usize>),
     NsSettings,
+    HomeDns,
     GitSettings,
     GitSetup,
     GitPromote,
@@ -147,6 +148,9 @@ pub enum FormId {
     /// the account's id
     Quota(String),
     BackupSettings,
+    RemoteKind,
+    /// kind, and which one is changed
+    Remote(bastion_core::remote::Kind, Option<usize>),
     /// which backup
     Restore(std::path::PathBuf),
     MailAccount,
@@ -192,6 +196,8 @@ pub enum Action {
     DeleteMailAccount(String),
     DeleteFile(String),
     TidyImages,
+    /// a device with copies of the backups
+    ForgetRemote(String),
     /// a question a plugin asked: its id, the question's id
     Plugin(String, String),
     /// mail with the outside world on or off
@@ -228,6 +234,10 @@ pub enum Modal {
     PluginAsk(Box<bastion_core::plugins::Candidate>),
     /// backups (`B`), with the selected one
     Backups(usize),
+    /// other devices with copies of the backups
+    Remotes(usize),
+    /// the backups on one of them
+    RemoteFiles(String, Vec<bastion_core::remote::File>, usize),
     /// which group to look at (`g`)
     Groups(usize),
     Text {
@@ -259,6 +269,8 @@ pub struct App {
     pub sel_iface: TableState,
     pub sel_peer: TableState,
     pub sel_preset: TableState,
+    /// does something on the way answer plain DNS itself? Asked once.
+    pub dns_caught: Option<std::sync::Arc<std::sync::OnceLock<bool>>>,
     pub sel_zone: TableState,
     pub sel_rec: TableState,
     pub sel_ddns: TableState,
@@ -354,6 +366,11 @@ pub enum Job {
     },
     /// an app in a container that could not be set up, and why
     AppFailed(String, String),
+    /// another device for the backups works; what to say
+    RemoteReady(Box<bastion_core::remote::Remote>, String),
+    RemoteFiles(String, Vec<bastion_core::remote::File>),
+    /// a backup came from another device
+    Fetched(String),
     /// a plugin was fetched and looked at
     Plugin(Box<bastion_core::plugins::Candidate>),
     /// a folder of an account, and what to say about what was done in it
@@ -408,6 +425,7 @@ impl App {
             sel_iface: sel(),
             sel_peer: sel(),
             sel_preset: sel(),
+            dns_caught: None,
             sel_zone: sel(),
             sel_rec: sel(),
             sel_ddns: sel(),
@@ -643,6 +661,9 @@ impl App {
                 },
                 Job::Zones { .. } | Job::Recs { .. } => {}
                 Job::Plugin(c) => crate::plugins::fetched(self, *c),
+                Job::RemoteReady(r, m) => crate::remotes::ready(self, *r, m),
+                Job::RemoteFiles(n, v) => self.modal = Modal::RemoteFiles(n, v, 0),
+                Job::Fetched(n) => crate::remotes::fetched(self, &n),
                 Job::AppFailed(name, why) => crate::containers::failed(self, name, why),
                 Job::Files(at, r, msg) => crate::files::loaded(self, at, r, msg),
                 Job::MailReady(c) => crate::mail::ready(self, *c),
@@ -841,6 +862,14 @@ impl App {
             }
             Modal::Restart(sel) => {
                 crate::restart::key(self, sel, k);
+                return;
+            }
+            Modal::Remotes(sel) => {
+                crate::remotes::key(self, sel, k);
+                return;
+            }
+            Modal::RemoteFiles(from, v, sel) => {
+                crate::remotes::key_files(self, from, v, sel, k);
                 return;
             }
             Modal::Backups(sel) => {
@@ -1165,6 +1194,8 @@ impl App {
             Modal::PluginReady(sel) => crate::plugins::draw_ready(self, f, area, *sel),
             Modal::PluginAsk(c) => crate::plugins::draw_ask(self, f, area, c),
             Modal::Restart(sel) => crate::restart::draw(self, f, area, *sel),
+            Modal::Remotes(sel) => crate::remotes::draw(self, f, area, *sel),
+            Modal::RemoteFiles(n, v, sel) => crate::remotes::draw_files(f, area, n, v, *sel),
             Modal::Backups(sel) => crate::backups::draw(self, f, area, *sel),
             Modal::Router(sel) => net::router::draw(self, f, area, *sel),
             Modal::Groups(sel) => net::groups::draw_modal(self, f, area, *sel),
