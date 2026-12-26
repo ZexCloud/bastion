@@ -13,6 +13,7 @@ pub enum Perm {
     Run(Vec<String>),
     Service,
     Publish,
+    Open,
 }
 
 impl FromStr for Perm {
@@ -54,6 +55,7 @@ impl FromStr for Perm {
             }
             "service" if rest.is_empty() => Self::Service,
             "publish" if rest.is_empty() => Self::Publish,
+            "open" if rest.is_empty() => Self::Open,
             _ => bail!("unknown permission '{s}'"),
         })
     }
@@ -119,6 +121,10 @@ impl Perm {
             ),
             Self::Publish => (
                 "give programs on this machine an address on the internet".into(),
+                true,
+            ),
+            Self::Open => (
+                "open ports on your router, so that the internet reaches its programs".into(),
                 true,
             ),
         }

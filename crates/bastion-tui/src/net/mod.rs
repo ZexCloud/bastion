@@ -26,25 +26,15 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::Style,
     text::{Line, Span},
-    widgets::{Paragraph, TableState, Tabs},
+    widgets::{Paragraph, TableState},
 };
 
 pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     groups::reselect(app);
     let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(5)]).split(r);
-    let titles: Vec<Line> = NetTab::ALL
-        .iter()
-        .map(|t| Line::from(format!(" {} ", t.title())))
-        .collect();
+    let titles: Vec<String> = NetTab::ALL.iter().map(|t| t.title().into()).collect();
     let idx = NetTab::ALL.iter().position(|t| *t == app.tab).unwrap();
-    f.render_widget(
-        Tabs::new(titles)
-            .select(idx)
-            .style(dim())
-            .highlight_style(bold(accent()).add_modifier(ratatui::style::Modifier::UNDERLINED))
-            .divider(Span::styled("│", Style::default().fg(border()))),
-        rows[0],
-    );
+    crate::tabs::draw(f, rows[0], &titles, idx);
     if app.tab == NetTab::Overview || groups::class(app.tab).is_some() {
         f.render_widget(
             Paragraph::new(groups::status_line(app)),
@@ -146,6 +136,7 @@ pub fn submit(app: &mut App, id: &FormId, form: &mut Form) -> Result<()> {
         FormId::SudoDocker => crate::containers::submit_sudo(app, form),
         FormId::RemoveApp(n) => crate::containers::submit_remove(app, n, form),
         FormId::PluginAdd => crate::plugins::submit_add(app, form),
+        FormId::Buckets => crate::plugins::submit_buckets(app, form),
         FormId::PluginSettings(p) => crate::plugins::submit_settings(app, p, form),
         FormId::RemovePlugin(p) => crate::plugins::submit_remove(app, p, form),
         FormId::Plugin(p, id, keys) => crate::plugins::submit_form(app, p, id, keys, form),

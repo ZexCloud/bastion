@@ -548,6 +548,23 @@ fn stop_instance(h: &Home, port: u16) {
     let _ = std::fs::remove_file(inst_config(h, port));
 }
 
+/// Runs, or did before something ended it.
+pub fn instance_known(h: &Home, port: u16) -> bool {
+    inst_pid(h, port).exists()
+}
+
+pub fn restart_instance(h: &Home, cfg: &Config, port: u16) -> Result<()> {
+    if let Some(i) = plan(h, cfg).instances.iter().find(|i| i.port == port) {
+        stop_instance(h, port);
+        if let Err(e) = start_instance(h, i) {
+            // so that the background process tries again
+            let _ = std::fs::write(inst_pid(h, port), "0");
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 /// Public ports that have an instance pidfile (running or left over).
 fn known_ports(h: &Home) -> Vec<u16> {
     let mut v: Vec<u16> = std::fs::read_dir(h.run_dir())

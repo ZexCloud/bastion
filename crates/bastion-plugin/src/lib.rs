@@ -53,7 +53,7 @@ pub trait Plugin: Default {
     fn start(&mut self) {}
     /// What is on the screen now.
     fn view(&mut self, ui: &Ui) -> View;
-    /// A key was pressed. Bastion keeps `q ? ! B M T U`, Tab and the F keys for itself, and the
+    /// A key was pressed. Bastion keeps `q ? ! B M R T U`, Tab and the F keys for itself, and the
     /// arrow keys while there is a table.
     fn key(&mut self, key: &str, ui: &Ui) {
         let _ = (key, ui);

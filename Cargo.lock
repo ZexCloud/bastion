@@ -181,7 +181,7 @@ checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
 name = "bastion"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "bastion-core",
@@ -197,7 +197,7 @@ dependencies = [
 
 [[package]]
 name = "bastion-core"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -225,7 +225,7 @@ dependencies = [
 
 [[package]]
 name = "bastion-plugin"
-version = "0.23.0"
+version = "0.24.0"
 dependencies = [
  "ratatui",
  "serde",
@@ -1551,20 +1551,6 @@ checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
 dependencies = [
  "der",
  "spki",
-]
-
-[[package]]
-name = "plugin-pulse"
-version = "0.1.0"
-dependencies = [
- "bastion-plugin",
-]
-
-[[package]]
-name = "plugin-services"
-version = "0.1.0"
-dependencies = [
- "bastion-plugin",
 ]
 
 [[package]]

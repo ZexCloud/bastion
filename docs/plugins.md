@@ -51,8 +51,9 @@ plugin!(App, r#"{ "id": "counter", "name": "Counter", "version": "0.1.0", "api":
 **Drawing everything yourself** works with [ratatui], in both kinds: turn on the crate's feature
 `ratatui` and return `draw::view(ui, |buffer, area| ...)`. `draw::Theme::now()` has the user's colours.
 
-Examples: [services](../examples/plugins/services) (Bastion draws),
-[pulse](../examples/plugins/pulse) (ratatui), [c-hello](../examples/plugins/c-hello/hello.c) (plain C).
+Examples: [services](https://github.com/ZexCloud/bastion-plugins/tree/main/plugins/services) (Bastion draws),
+[pulse](https://github.com/ZexCloud/bastion-plugins/tree/main/plugins/pulse) (ratatui),
+[pumpkin](https://github.com/ZexCloud/bastion-plugins/tree/main/plugins/pumpkin) (runs a server), [c-hello](../examples/plugins/c-hello/hello.c) (plain C).
 
 [ratatui]: https://ratatui.rs
 
@@ -66,7 +67,7 @@ enough to have a string constant that starts with it (UTF-8, and used, so that t
 | `id` | lowercase letters, digits, `-` |
 | `name`, `icon` | for the sidebar; the icon is one character |
 | `version`, `author`, `about` | shown before installing |
-| `api` | `1` |
+| `api` | `2`; `1` for plugins that should run on Bastion 0.23 too |
 | `permissions` | see below |
 | `settings` | what the user can set with `e`: `{"key", "label", "hint", "kind", "choices", "default"}`; `kind` is `text`, `secret`, `choice` or `toggle` (`yes`/`no`) |
 | `refresh` | seconds between `tick` events while the section is on the screen |
@@ -82,8 +83,9 @@ enough to have a string constant that starts with it (UTF-8, and used, so that t
 | `run:systemctl status` | this program, when its arguments begin like that; `run:NAME` with any, `run:./NAME` one it downloaded, `run:*` everything |
 | `service` | keep programs running (each also needs its `run:`) |
 | `publish` | addresses for ports on this machine |
+| `open` | ports the router lets through, for programs that are not websites |
 
-A plugin always has its own folder, a store for values, messages, forms and questions. Ask for as little
+A plugin always has its own folder (`cache/` in it is left out of backups), a store for values, messages, forms and questions. Ask for as little
 as possible: the user sees the list, and an update that adds something asks again.
 
 ## In any other language
@@ -115,7 +117,7 @@ process. All but the first and last carry the room there is and what is chosen:
 {"event": "confirm", "id": "delete x", "ui": {}}
 ```
 
-Keys are `a`, `A`, `space`, `enter`, `esc`, `up`, `pagedown`, `ctrl-x`... Bastion keeps `q ? ! B M T U`,
+Keys are `a`, `A`, `space`, `enter`, `esc`, `up`, `pagedown`, `ctrl-x`... Bastion keeps `q ? ! B M R T U`,
 Tab, Ctrl+R and the F keys, and the arrow keys while there is a table.
 
 ### Screens
@@ -161,10 +163,14 @@ long lines. Tables share the height that is left; what does not fit can be scrol
 | `write`, `remove` | `path`, `text` | |
 | `run` | `program`, `args`, `stdin`, `timeout` | `code`, `stdout`, `stderr` |
 | `terminal` | `program`, `args` | runs it in the Terminal section, where the user can type |
-| `service` | `name`, `program`, `args`, `env` | keeps it running, also after a reboot |
+| `service` | `name`, `program`, `args`, `env`, `input` | keeps it running, also after a reboot; `"input": true` if it reads commands |
+| `input` | `name`, `text` | types a line into such a program |
+| `printed` | `name`, `lines` | the last lines a kept program printed |
 | `unservice`, `running` | `name` | |
 | `publish` | `name`, `host`, `port` | the URL; `host` without a dot is put in the user's domain |
 | `unpublish` | `name` | |
+| `open` | `name`, `port`, `udp` | the router lets this port through to the plugin's program; gives the user's domain or an empty text |
+| `close` | `name` | |
 
 Paths without `/` in front are in the plugin's own folder. There is no shell: arguments are passed as
 they are.
@@ -176,6 +182,20 @@ gets an event, may write `{"ask": {"call": ...}}` and read the answer, any numbe
 `{"done": screen-or-null}`. Other lines it prints go to the log. The Rust crate does all of this.
 
 ## Giving it to others
+
+**In a bucket**, one repository for all your plugins. It needs a `bucket.json`, which Bastion writes:
+
+```
+bastion plugin bucket make --url https://github.com/you/plugins/releases/download/files/ \
+    one.wasm two-linux-x86_64 two-linux-aarch64
+```
+
+Upload the files where the address says and commit `bucket.json`. Run it again for new versions: it replaces
+the plugins you name and keeps the others. Others add your bucket once (F7, `n`, `b`: `you/plugins`) and then
+see everything in it, with updates. To have a plugin in Bastion's own list, open a pull request at
+[ZexCloud/bastion-plugins](https://github.com/ZexCloud/bastion-plugins).
+
+**In a repository of its own:**
 
 Publish a GitHub release with the `.wasm` file, or for native ones files with `linux` and `x86_64` or
 `aarch64` in their names (bare or as `.tar.gz`), and a `SHA256SUMS`, which Bastion checks. Then

@@ -163,7 +163,36 @@ pub fn service(name: &str, program: &str, args: &[&str], env: &[&str]) -> Result
         program: program.into(),
         args: list(args),
         env: list(env),
+        input: false,
     })
+}
+
+/// Like [`service`], for a program that reads commands from its standard input: [`input`] types them.
+pub fn console_service(name: &str, program: &str, args: &[&str], env: &[&str]) -> Result<()> {
+    done(&Call::Service {
+        name: name.into(),
+        program: program.into(),
+        args: list(args),
+        env: list(env),
+        input: true,
+    })
+}
+
+/// Type a line into a program started with [`console_service`].
+pub fn input(name: &str, text: &str) -> Result<()> {
+    done(&Call::Input {
+        name: name.into(),
+        text: text.into(),
+    })
+}
+
+/// The last lines a kept program printed, without colours.
+pub fn printed(name: &str, lines: u16) -> Vec<String> {
+    typed(&Call::Printed {
+        name: name.into(),
+        lines,
+    })
+    .unwrap_or_default()
 }
 
 pub fn stop_service(name: &str) -> Result<()> {
@@ -186,4 +215,18 @@ pub fn publish(name: &str, host: &str, port: u16) -> Result<String> {
 
 pub fn unpublish(name: &str) -> Result<()> {
     done(&Call::Unpublish { name: name.into() })
+}
+
+/// Let the internet reach a port one of the plugin's programs listens on: Bastion opens it on the
+/// router. For games and the like; websites want [`publish`]. Returns the user's domain, if any.
+pub fn open(name: &str, port: u16, udp: bool) -> Result<String> {
+    typed(&Call::Open {
+        name: name.into(),
+        port,
+        udp,
+    })
+}
+
+pub fn close(name: &str) -> Result<()> {
+    done(&Call::Close { name: name.into() })
 }

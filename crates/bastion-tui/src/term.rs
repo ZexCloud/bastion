@@ -9,7 +9,7 @@ use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
     layout::{Constraint, Layout, Rect},
     text::{Line, Span},
-    widgets::{Paragraph, Tabs},
+    widgets::Paragraph,
 };
 use std::{
     io::{Read, Write},
@@ -155,18 +155,7 @@ impl Terminals {
         self.sessions.resize_with(names.len(), || None);
         self.active = self.active.min(names.len() - 1);
         let rows = Layout::vertical([Constraint::Length(2), Constraint::Min(3)]).split(r);
-        f.render_widget(
-            Tabs::new(
-                names
-                    .iter()
-                    .map(|n| Line::from(format!(" {n} ")))
-                    .collect::<Vec<_>>(),
-            )
-            .select(self.active)
-            .style(dim())
-            .highlight_style(bold(accent()).add_modifier(ratatui::style::Modifier::UNDERLINED)),
-            rows[0],
-        );
+        crate::tabs::draw(f, rows[0], &names, self.active);
 
         let block = panel(
             format!(

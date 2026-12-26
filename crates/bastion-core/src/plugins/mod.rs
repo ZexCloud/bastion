@@ -9,6 +9,7 @@
 //!
 //! Each lives in `plugins/<id>/`: the file, `data/`, `store.json` and `services.json`.
 
+pub mod bucket;
 pub mod host;
 pub mod live;
 pub mod native;
@@ -38,6 +39,21 @@ const LARGEST: u64 = 64 << 20;
 pub struct PluginsConfig {
     #[serde(default)]
     pub list: Vec<Installed>,
+    /// lists of plugins besides Bastion's own, see [`bucket`]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buckets: Vec<String>,
+    /// ports their programs listen on that the router should let through
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open: Vec<Opened>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Opened {
+    pub plugin: String,
+    pub name: String,
+    pub port: u16,
+    #[serde(default)]
+    pub udp: bool,
 }
 
 impl PluginsConfig {
@@ -162,12 +178,11 @@ pub fn log(h: &Home, id: &str, text: &str) {
     }
 }
 
-/// The last lines of its log.
+/// The last lines of its log, and of what its programs print.
 pub fn tail(h: &Home, id: &str, n: usize) -> Vec<String> {
-    let s = std::fs::read(log_path(h, id)).unwrap_or_default();
-    let s = String::from_utf8_lossy(&s);
-    let l: Vec<String> = s.lines().map(String::from).collect();
-    l[l.len().saturating_sub(n)..].to_vec()
+    let mut v = service::tail(&log_path(h, id), n);
+    v.extend(service::logs(h, id, n));
+    v
 }
 
 pub fn valid_id(s: &str) -> bool {
@@ -242,20 +257,6 @@ fn check(mut m: Manifest) -> Result<Manifest> {
 }
 
 // ------------------------------------------------------------------ getting them
-
-/// Plugins that come with every Bastion release: id, kind, what it is.
-pub const READY: [(&str, Kind, &str); 2] = [
-    (
-        "services",
-        Kind::Wasm,
-        "what systemd runs here: what failed, logs, start and stop",
-    ),
-    (
-        "pulse",
-        Kind::Native,
-        "live graphs of the processor and the network",
-    ),
-];
 
 /// A plugin that was fetched and looked at, but not installed.
 #[derive(Clone, Debug)]
@@ -381,7 +382,7 @@ fn published_sum(url: &str, name: &str) -> Option<String> {
 }
 
 /// Get a plugin and look at it. `source` is one of
-/// * `bastion:services`, one that comes with Bastion's releases
+/// * `bastion:pumpkin`, `owner/name:pumpkin`: one from a bucket, see [`bucket`]
 /// * `owner/name` on GitHub, `owner/name/which`, and `#native` at the end for the native one
 /// * `https://…/file.wasm`
 /// * a file on this machine
@@ -391,7 +392,7 @@ pub fn fetch(h: &Home, source: &str) -> Result<Candidate> {
         .trim_start_matches("https://github.com/")
         .trim_end_matches('/');
     if source.is_empty() {
-        bail!("say which: owner/name on GitHub, an https address or a file");
+        bail!("say which: its name in a bucket, owner/name on GitHub, an https address or a file");
     }
     let work = h.root.join("build").join("plugin");
     let _ = std::fs::remove_dir_all(&work);
@@ -400,35 +401,39 @@ pub fn fetch(h: &Home, source: &str) -> Result<Candidate> {
     let mut checked = false;
     // a file is remembered by its full path
     let mut kept = source.to_string();
-    let mut from_release = |url: &str, name: &str, must: bool| -> Result<()> {
+    let mut from_release = |url: &str, name: &str| -> Result<()> {
         curl(url, &file)?;
-        match published_sum(url, name) {
-            Some(want) => {
-                let got = sha256_hex(&file)?;
-                if want != got {
-                    bail!("checksum mismatch for {name}: expected {want}, got {got}");
-                }
-                checked = true;
+        if let Some(want) = published_sum(url, name) {
+            let got = sha256_hex(&file)?;
+            if want != got {
+                bail!("checksum mismatch for {name}: expected {want}, got {got}");
             }
-            None if must => bail!("no checksum was published for {name}"),
-            None => {}
+            checked = true;
         }
         Ok(())
     };
-    if let Some(id) = source.strip_prefix("bastion:") {
-        let Some((_, kind, _)) = READY.iter().find(|r| r.0 == id) else {
-            bail!("Bastion has no plugin called '{}'", clean(id, 40));
+    let listed = bucket::split(source);
+    if let Some((from, id)) = listed {
+        let l = bucket::load(from)?;
+        let Some(e) = l.plugins.iter().find(|e| e.id == id) else {
+            bail!("there is no '{}' in {from}", clean(id, 40));
         };
-        let name = match kind {
-            Kind::Wasm => format!("plugin-{id}.wasm"),
-            Kind::Native => format!("plugin-{id}-linux-{}", std::env::consts::ARCH),
-        };
-        let url = format!(
-            "https://github.com/{}/releases/download/v{}/{name}",
-            crate::selfupdate::REPO,
-            crate::selfupdate::current()
-        );
-        from_release(&url, &name, true)?;
+        let (_, f) = e
+            .file()
+            .with_context(|| format!("{id} is not made for this kind of processor"))?;
+        if f.url.starts_with("https://") {
+            curl(&f.url, &file)?;
+        } else {
+            std::fs::copy(&f.url, &file).with_context(|| format!("copying {}", f.url))?;
+        }
+        let got = sha256_hex(&file)?;
+        if !f.sha256.eq_ignore_ascii_case(&got) {
+            bail!(
+                "the file of {id} is not the one listed: expected {}, got {got}",
+                f.sha256
+            );
+        }
+        checked = true;
     } else if source.starts_with("https://") {
         curl(source, &file)?;
     } else if source.contains("://") {
@@ -478,7 +483,7 @@ pub fn fetch(h: &Home, source: &str) -> Result<Candidate> {
             bail!("{owner}/{name} has not published a release yet");
         };
         let (n, url) = pick(&r["assets"], native, only)?;
-        from_release(&url, &n, false)?;
+        from_release(&url, &n)?;
     }
     let mut bytes = std::fs::read(&file)?;
     let mut out = file.clone();
@@ -501,6 +506,14 @@ pub fn fetch(h: &Home, source: &str) -> Result<Candidate> {
     let kind = Kind::of(&bytes)
         .context("this is not a plugin: neither WebAssembly (.wasm) nor a Linux program")?;
     let manifest = manifest(&bytes)?;
+    if let Some((from, id)) = listed
+        && manifest.id != id
+    {
+        bail!(
+            "what {from} lists as {id} is another plugin: {}",
+            manifest.id
+        );
+    }
     if kind == Kind::Native && !for_this_machine(&bytes) {
         bail!("this native plugin was built for another kind of processor");
     }
@@ -608,12 +621,24 @@ pub fn install(h: &Home, cfg: &mut Config, c: &Candidate) -> Result<String> {
 
 /// End what it runs, close its addresses, delete it. `data` = also what it kept.
 pub fn uninstall(h: &Home, id: &str, data: bool) -> Result<Config> {
+    // off first, or the background process starts its programs again right after they ended
+    let mut cfg = Config::load(h)?;
+    if let Some(p) = cfg.plugins.list.iter_mut().find(|p| p.name == id) {
+        p.enabled = false;
+        cfg.save(h)?;
+    }
     service::stop_all(h, id);
+    if data {
+        service::delete_logs(h, id);
+    }
+    // stopping may have taken a while
     let mut cfg = Config::load(h)?;
     let mine = Installed::row_prefix(id);
     let had = cfg.ports.len();
     cfg.ports.retain(|e| !e.name.starts_with(&mine));
-    let rows = had != cfg.ports.len();
+    let ports = cfg.plugins.open.len();
+    cfg.plugins.open.retain(|o| o.plugin != id);
+    let rows = had != cfg.ports.len() || ports != cfg.plugins.open.len();
     let settings = cfg.plugins.get(id).map(|p| p.settings.clone());
     cfg.plugins.list.retain(|p| p.name != id);
     cfg.save(h)?;
@@ -665,6 +690,7 @@ pub fn switch(h: &Home, id: &str, on: bool) -> Result<String> {
         rows |= e.enabled != on;
         e.enabled = on;
     }
+    rows |= cfg.plugins.open.iter().any(|o| o.plugin == id);
     cfg.save(h)?;
     if on {
         service::keep(h, &cfg);
@@ -740,7 +766,7 @@ impl Plugin for App {
 plugin!(
     App,
     r#"{
-        "id": "ID", "name": "NAME", "icon": "◇", "version": "0.1.0", "api": 1,
+        "id": "ID", "name": "NAME", "icon": "◇", "version": "0.1.0", "api": 2,
         "author": "", "about": "",
         "permissions": []
     }"#

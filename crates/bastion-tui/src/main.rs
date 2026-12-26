@@ -9,6 +9,8 @@ mod health;
 mod mail;
 mod net;
 mod plugins;
+mod restart;
+mod tabs;
 mod term;
 mod theme;
 mod updates;
@@ -52,6 +54,8 @@ enum Cmd {
     Start { service: String },
     /// Stop a service
     Stop { service: String },
+    /// Restart everything that runs, or just one service
+    Restart { service: Option<String> },
     /// Install a service: `girust` downloads the newest release, `girust-git` builds it from source
     /// (same for rpxy, rpxy-l4, hickory-dns)
     Install { service: String },
@@ -148,7 +152,7 @@ enum AppsCmd {
 enum PluginCmd {
     /// Show the plugins (default)
     List,
-    /// Add one: owner/name on GitHub, https://…/file.wasm, a file, or bastion:services
+    /// Add one: its name in a bucket (pumpkin), owner/name on GitHub, https://…/file.wasm or a file
     Add {
         from: String,
         /// agree to its permissions without being asked
@@ -183,6 +187,11 @@ enum PluginCmd {
     Log {
         name: String,
     },
+    /// Lists of plugins: show what they offer (default), add or remove one, or make your own
+    Bucket {
+        #[command(subcommand)]
+        action: Option<BucketCmd>,
+    },
     /// Start writing one in Rust: makes a folder that builds
     New {
         folder: PathBuf,
@@ -190,6 +199,27 @@ enum PluginCmd {
     /// Try a plugin's file without installing it: its manifest and its first screen, as JSON
     Check {
         file: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum BucketCmd {
+    /// Show the buckets and their plugins (default)
+    List,
+    /// Add one: owner/name on GitHub, or https://…/bucket.json
+    Add { bucket: String },
+    /// Remove one; plugins from it stay
+    Remove { bucket: String },
+    /// Put plugin files into a bucket.json (made when missing), with their checksums
+    Make {
+        /// where the files will be found, e.g.
+        /// https://github.com/owner/name/releases/download/files/
+        #[arg(long)]
+        url: String,
+        #[arg(long, default_value = "bucket.json")]
+        list: PathBuf,
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
     },
 }
 
@@ -411,6 +441,25 @@ fn main() -> Result<()> {
         Some(Cmd::Start { service }) => {
             let s = svc(&service)?;
             println!("{} running (pid {})", s.id(), s.start(&home, &cfg)?);
+            Ok(())
+        }
+        Some(Cmd::Restart { service }) => {
+            use bastion_core::restart;
+            let items = match service {
+                Some(s) => vec![restart::Item::Service(svc(&s)?)],
+                None => restart::items(&home, &cfg),
+            };
+            if items.is_empty() {
+                println!("nothing is running");
+            }
+            let fine = restart::run(&home, &cfg, &items, &mut |i, r| match r {
+                None => {}
+                Some(Ok(())) => println!("✓ {}", i.title()),
+                Some(Err(e)) => println!("✗ {}: {e:#}", i.title()),
+            });
+            if !fine {
+                std::process::exit(1);
+            }
             Ok(())
         }
         Some(Cmd::Stop { service }) => {
@@ -931,6 +980,11 @@ fn plugin_cmd(home: &Home, mut cfg: Config, action: Option<PluginCmd>) -> Result
             }
         }
         Some(PluginCmd::Add { from, yes }) => {
+            let from = if plugins::valid_id(&from) && !std::path::Path::new(&from).exists() {
+                plugins::bucket::find(&cfg, &from)?
+            } else {
+                from
+            };
             let c = plugins::fetch(home, &from)?;
             show(&c);
             if c.must_ask(&cfg) {
@@ -988,6 +1042,54 @@ fn plugin_cmd(home: &Home, mut cfg: Config, action: Option<PluginCmd>) -> Result
                 println!("{l}");
             }
         }
+        Some(PluginCmd::Bucket { action }) => {
+            use plugins::bucket;
+            match action {
+                None | Some(BucketCmd::List) => {
+                    let (offers, bad) = bucket::offers(&cfg);
+                    for b in bucket::all(&cfg) {
+                        println!("{b}");
+                        for o in offers.iter().filter(|o| o.bucket == b) {
+                            let e = &o.entry;
+                            println!(
+                                "  {:<16} {:<10} {:<10} {}",
+                                e.id,
+                                e.version,
+                                e.file().map_or("not here", |f| f.0.title()),
+                                e.about
+                            );
+                        }
+                    }
+                    for b in bad {
+                        println!("! {b}");
+                    }
+                }
+                Some(BucketCmd::Add { bucket: b }) => {
+                    let b = bucket::tidy(&b)?;
+                    let l = bucket::load(&b)?;
+                    if !cfg.plugins.buckets.contains(&b) {
+                        cfg.plugins.buckets.push(b.clone());
+                        cfg.save(home)?;
+                    }
+                    println!("{b} added, with {} plugins", l.plugins.len());
+                }
+                Some(BucketCmd::Remove { bucket: b }) => {
+                    let b = bucket::tidy(&b)?;
+                    let had = cfg.plugins.buckets.len();
+                    cfg.plugins.buckets.retain(|x| *x != b);
+                    if had == cfg.plugins.buckets.len() {
+                        anyhow::bail!("there is no bucket '{b}'");
+                    }
+                    cfg.save(home)?;
+                    println!("{b} removed");
+                }
+                Some(BucketCmd::Make { url, list, files }) => {
+                    for l in bucket::make(&list, &url, &files)? {
+                        println!("{l}");
+                    }
+                }
+            }
+        }
         Some(PluginCmd::New { folder }) => println!("{}", plugins::scaffold(&folder)?),
         Some(PluginCmd::Check { file }) => {
             let c = plugins::fetch(home, &file)?;
@@ -1002,8 +1104,9 @@ fn plugin_cmd(home: &Home, mut cfg: Config, action: Option<PluginCmd>) -> Result
                 let mut one = Config::default();
                 plugins::install(&tmp, &mut one, &c)?;
                 let mut p = one.plugins.list.remove(0);
-                p.permissions
-                    .retain(|p| p != "service" && p != "publish" && !p.starts_with("write:"));
+                p.permissions.retain(|p| {
+                    p != "service" && p != "publish" && p != "open" && !p.starts_with("write:")
+                });
                 let (screen, _wishes) = std::sync::mpsc::channel();
                 let (mut g, _) = plugins::live::Guest::load(
                     &tmp,
@@ -1067,5 +1170,16 @@ fn run_tui(home: Home, cfg: Config) -> Result<()> {
     })();
     let _ = execute!(std::io::stdout(), DisableBracketedPaste);
     ratatui::restore();
-    res
+    let again = app.reopen;
+    // ends what runs in its terminals
+    drop(app);
+    res?;
+    if again {
+        use std::os::unix::process::CommandExt;
+        let e = std::process::Command::new(bastion_core::selfupdate::own_exe()?)
+            .args(std::env::args_os().skip(1))
+            .exec();
+        anyhow::bail!("could not open the new Bastion: {e}");
+    }
+    Ok(())
 }

@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The version of all this.
-pub const API: u32 = 1;
+/// The version of all this. 2 = with `input`, `printed`, `open` and `close`.
+pub const API: u32 = 2;
 
 /// In a plugin's file its manifest follows this text, whatever language it is written in.
 pub const MARK: &str = "BASTION-PLUGIN:";
@@ -26,7 +26,7 @@ pub struct Manifest {
     pub about: String,
     pub api: u32,
     /// `net:api.example.org`, `read:/proc`, `write:/srv/music`, `run:systemctl status`, `service`,
-    /// `publish`
+    /// `publish`, `open`
     pub permissions: Vec<String>,
     pub settings: Vec<Setting>,
     /// seconds between `tick` events while the section is on the screen; 0 = none
@@ -473,6 +473,17 @@ pub enum Call {
         /// `NAME=value`
         #[serde(default)]
         env: Vec<String>,
+        /// it reads commands from its standard input: see `input`
+        #[serde(default, skip_serializing_if = "is_false")]
+        input: bool,
+    },
+    /// `service`: type a line into a program that was started with `input`
+    Input { name: String, text: String },
+    /// `service` -> the last lines a kept program printed
+    Printed {
+        name: String,
+        #[serde(default)]
+        lines: u16,
     },
     /// `service`: end it for good
     Unservice { name: String },
@@ -487,6 +498,16 @@ pub enum Call {
     },
     /// `publish`
     Unpublish { name: String },
+    /// `open`: let the internet reach a port a program of this plugin listens on, for what is not a
+    /// website. -> the user's domain, or an empty text
+    Open {
+        name: String,
+        port: u16,
+        #[serde(default)]
+        udp: bool,
+    },
+    /// `open`
+    Close { name: String },
 }
 
 fn get() -> String {

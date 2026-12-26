@@ -10,5 +10,13 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
-      - run: cargo build --release --target wasm32-unknown-unknown -p plugin-services -p plugin-pulse
-      - run: cargo run --bin bastion -- plugin check target/wasm32-unknown-unknown/release/plugin-pulse.wasm
+      # a new plugin builds as both kinds and runs
+      - run: |
+          cargo build
+          target/debug/bastion plugin new "$RUNNER_TEMP/my-plugin"
+          cd "$RUNNER_TEMP/my-plugin"
+          sed -i "s|^bastion-plugin = .*|bastion-plugin = { path = \"$GITHUB_WORKSPACE/crates/bastion-plugin\" }|" Cargo.toml
+          cargo build --release --target wasm32-unknown-unknown
+          cargo build --release
+          "$GITHUB_WORKSPACE/target/debug/bastion" plugin check "$PWD/target/wasm32-unknown-unknown/release/my-plugin.wasm"
+          "$GITHUB_WORKSPACE/target/debug/bastion" plugin check "$PWD/target/release/my-plugin"

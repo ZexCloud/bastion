@@ -115,6 +115,11 @@ pub fn wanted(h: &Home, cfg: &Config) -> Vec<Want> {
             put(port, udp, &a.name);
         }
     }
+    for o in &cfg.plugins.open {
+        if cfg.plugins.get(&o.plugin).is_some_and(|p| p.enabled) {
+            put(o.port, o.udp, &o.plugin);
+        }
+    }
     if cfg.stalwart.ready() && cfg.stalwart.mail {
         for p in cfg.stalwart.mail_ports.all() {
             put(p, false, "mail");

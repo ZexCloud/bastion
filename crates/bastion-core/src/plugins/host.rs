@@ -244,6 +244,7 @@ impl Desk {
                 program,
                 args,
                 env,
+                input,
             } => {
                 self.need(Perm::Service)?;
                 let program = self.may_run(&program, &args)?;
@@ -251,9 +252,24 @@ impl Desk {
                     &self.home,
                     &self.id,
                     &name,
-                    service::Spec { program, args, env },
+                    service::Spec {
+                        program,
+                        args,
+                        env,
+                        input,
+                    },
                 )?;
                 Value::Null
+            }
+            Call::Input { name, text } => {
+                self.need(Perm::Service)?;
+                service::input(&self.home, &self.id, &name, &text)?;
+                Value::Null
+            }
+            Call::Printed { name, lines } => {
+                self.need(Perm::Service)?;
+                let n = if lines == 0 { 100 } else { lines.min(2000) };
+                json!(service::printed(&self.home, &self.id, &name, n.into())?)
             }
             Call::Unservice { name } => {
                 self.need(Perm::Service)?;
@@ -273,6 +289,15 @@ impl Desk {
                 self.unpublish(&name)?;
                 Value::Null
             }
+            Call::Open { name, port, udp } => {
+                self.need(Perm::Open)?;
+                json!(self.open(&name, port, udp)?)
+            }
+            Call::Close { name } => {
+                self.need(Perm::Open)?;
+                self.close(&name)?;
+                Value::Null
+            }
         })
     }
 
@@ -280,10 +305,10 @@ impl Desk {
         if !self.perms.contains(&p) {
             bail!(
                 "not allowed: \"{}\" is missing in its permissions",
-                if p == Perm::Service {
-                    "service"
-                } else {
-                    "publish"
+                match p {
+                    Perm::Service => "service",
+                    Perm::Open => "open",
+                    _ => "publish",
                 }
             );
         }
@@ -614,6 +639,55 @@ impl Desk {
         if cfg.ports.len() != had {
             cfg.save(&self.home)?;
             crate::ports::sync(&self.home, &cfg);
+            crate::router::after_change(&self.home, &cfg);
+        }
+        Ok(())
+    }
+
+    /// The program listens on the port itself; only the router has to let visitors through.
+    fn open(&self, name: &str, port: u16, udp: bool) -> Result<String> {
+        self.row(name)?;
+        let mut cfg = Config::load(&self.home)?;
+        let new = super::Opened {
+            plugin: self.id.clone(),
+            name: name.into(),
+            port,
+            udp,
+        };
+        let at = domain(&cfg).unwrap_or_default();
+        if cfg.plugins.open.contains(&new) {
+            return Ok(at);
+        }
+        if port == 0 {
+            bail!("which port?");
+        }
+        cfg.plugins
+            .open
+            .retain(|o| !(o.plugin == new.plugin && o.name == new.name));
+        let taken = crate::router::wanted(&self.home, &cfg);
+        if let Some(w) = taken
+            .iter()
+            .find(|w| (w.port, w.udp) == (port, udp) && w.name != self.id)
+        {
+            bail!("port {port} is already used by '{}'", w.name);
+        }
+        cfg.plugins.open.push(new);
+        cfg.save(&self.home)?;
+        crate::router::after_change(&self.home, &cfg);
+        if crate::daemon::has_work(&cfg) {
+            crate::daemon::start(&self.home)?;
+        }
+        Ok(at)
+    }
+
+    fn close(&self, name: &str) -> Result<()> {
+        let mut cfg = Config::load(&self.home)?;
+        let had = cfg.plugins.open.len();
+        cfg.plugins
+            .open
+            .retain(|o| !(o.plugin == self.id && o.name == name));
+        if cfg.plugins.open.len() != had {
+            cfg.save(&self.home)?;
             crate::router::after_change(&self.home, &cfg);
         }
         Ok(())

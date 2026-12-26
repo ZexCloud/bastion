@@ -32,6 +32,7 @@ pub mod procs;
 pub mod proof;
 pub mod proxy;
 pub mod records;
+pub mod restart;
 pub mod router;
 pub mod selfupdate;
 pub mod service;

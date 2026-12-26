@@ -193,6 +193,7 @@ fn a_program_is_kept_running_until_it_is_taken_away() {
         program: "sleep".into(),
         args: vec!["300".into()],
         env: vec![],
+        input: false,
     };
     let all = std::collections::BTreeMap::from([("one", spec)]);
     std::fs::write(
@@ -379,4 +380,199 @@ fn a_release_offers_the_sandboxed_one_first() {
     );
     assert_eq!(pick(&two, false, "y").unwrap().0, "y.wasm");
     assert!(pick(&a(&["x.zip"]), false, "").is_err());
+}
+
+#[test]
+fn commands_can_be_typed_into_a_kept_program() {
+    let t = Temp::new("input");
+    let h = &t.0;
+    let run = |input| service::Spec {
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            "while read l; do echo \"got $l\"; done; echo end".into(),
+        ],
+        env: vec![],
+        input,
+    };
+    // written down first, as `set` would also start the background process
+    std::fs::create_dir_all(folder(h, "t").join("data")).unwrap();
+    let write = |input| {
+        let all = BTreeMap::from([("p".to_string(), run(input))]);
+        let text = serde_json::to_string(&all).unwrap();
+        std::fs::write(folder(h, "t").join("services.json"), text).unwrap();
+        for (_, r) in service::restart(h, "t") {
+            r.unwrap();
+        }
+    };
+    write(true);
+    let one = service::running(h, "t", "p").unwrap();
+    service::input(h, "t", "p", "hello you").unwrap();
+    assert!(service::input(h, "t", "p", "a\nb").is_err());
+    let until = |want: &str| {
+        for _ in 0..100 {
+            if service::printed(h, "t", "p", 10).unwrap().join("|") == want {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{:?}", service::printed(h, "t", "p", 10));
+    };
+    until("got hello you");
+    // another one after a restart, and it listens too
+    service::restart(h, "t");
+    assert_ne!(service::running(h, "t", "p"), Some(one));
+    service::input(h, "t", "p", "2").unwrap();
+    until("got hello you|got 2");
+    assert!(service::printed(h, "t", "../x", 1).is_err());
+    service::stop_all(h, "t");
+    assert!(service::input(h, "t", "p", "x").is_err());
+    // without `input` there is nothing to read
+    write(false);
+    until("got hello you|got 2|end");
+    service::stop_all(h, "t");
+}
+
+#[test]
+fn a_port_is_opened_for_the_plugin_that_asked() {
+    let t = Temp::new("open");
+    let h = &t.0;
+    let mut cfg = Config::default();
+    cfg.router.auto = Some(false);
+    cfg.plugins.list.push(Installed {
+        name: "t".into(),
+        enabled: true,
+        ..Default::default()
+    });
+    cfg.save(h).unwrap();
+    let open = |d: &Desk, port: u16| ask(d, json!({"call": "open", "name": "game", "port": port}));
+    assert!(open(&desk(h, &[]), 5000).unwrap_err().contains("\"open\""));
+    let d = desk(h, &["open"]);
+    let wanted = || -> Vec<(u16, bool, String)> {
+        let c = Config::load(h).unwrap();
+        crate::router::wanted(h, &c)
+            .into_iter()
+            .map(|w| (w.port, w.udp, w.name))
+            .collect()
+    };
+    assert_eq!(open(&d, 5000), Ok(json!("")));
+    assert_eq!(wanted(), [(5000, false, "t".into())]);
+    // another port under the same name takes its place
+    open(&d, 5001).unwrap();
+    assert_eq!(wanted(), [(5001, false, "t".into())]);
+    switch(h, "t", false).unwrap();
+    assert!(wanted().is_empty());
+    switch(h, "t", true).unwrap();
+    ask(&d, json!({"call": "close", "name": "game"})).unwrap();
+    assert!(wanted().is_empty());
+    open(&d, 5002).unwrap();
+    let c = uninstall(h, "t", true).unwrap();
+    assert!(c.plugins.open.is_empty());
+}
+
+#[test]
+fn a_bucket_lists_plugins_and_only_the_listed_file_is_taken() {
+    let t = Temp::new("bucket");
+    let h = &t.0;
+    let dir = h.root.join("shop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.wasm");
+    std::fs::write(&file, wat("t", "(i64.const 0)")).unwrap();
+    let list = dir.join("bucket.json");
+    let made = bucket::make(&list, "", std::slice::from_ref(&file)).unwrap();
+    assert_eq!(made.len(), 1);
+    // made again, it is not there twice
+    bucket::make(&list, "", std::slice::from_ref(&file)).unwrap();
+    let at = bucket::tidy(&dir.display().to_string()).unwrap();
+    assert_eq!(at, list.display().to_string());
+    let b = bucket::load(&at).unwrap();
+    assert_eq!(b.plugins.len(), 1);
+    let from = bucket::Offer {
+        bucket: at.clone(),
+        entry: b.plugins[0].clone(),
+    }
+    .source();
+    let c = fetch(h, &from).unwrap();
+    assert!(c.checked && c.source == from && c.manifest.id == "t");
+    assert!(fetch(h, &format!("{at}:nope")).is_err());
+    // the file was changed after it was listed
+    std::fs::write(&file, wat("t", "(i64.const 1)")).unwrap();
+    let e = format!("{:#}", fetch(h, &from).unwrap_err());
+    assert!(e.contains("not the one listed"), "{e}");
+}
+
+#[test]
+fn where_buckets_are() {
+    let ok = |s: &str| bucket::tidy(s).ok();
+    assert_eq!(ok("https://github.com/a/b.git").as_deref(), Some("a/b"));
+    assert_eq!(ok(" a/b/ ").as_deref(), Some("a/b"));
+    let u = "https://git.example.org/x/bucket.json";
+    assert_eq!(ok(u).as_deref(), Some(u));
+    for bad in [
+        "a",
+        "a/b/c",
+        "http://x.org/b.json",
+        "../b",
+        "https://x.org/y",
+    ] {
+        assert_eq!(ok(bad), None, "{bad}");
+    }
+    assert_eq!(bucket::split("bastion:pulse"), Some(("bastion", "pulse")));
+    assert_eq!(bucket::split("a/b:c-d"), Some(("a/b", "c-d")));
+    assert_eq!(bucket::split(&format!("{u}:x")), Some((u, "x")));
+    for no in ["https://x.org/y.wasm", "a/b", "/tmp/x", "https://x.org:80"] {
+        assert_eq!(bucket::split(no), None, "{no}");
+    }
+}
+
+#[test]
+fn a_removed_plugin_does_not_come_back() {
+    let t = Temp::new("gone");
+    let h = &t.0;
+    let mut cfg = Config::default();
+    cfg.router.auto = Some(false);
+    cfg.plugins.list.push(Installed {
+        name: "t".into(),
+        enabled: true,
+        ..Default::default()
+    });
+    cfg.save(h).unwrap();
+    std::fs::create_dir_all(folder(h, "t").join("data")).unwrap();
+    // takes a moment to end, like a server that saves its world
+    let slow = service::Spec {
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            "echo $$ >> pids; trap 'sleep 0.4; exit' TERM; while :; do sleep 0.05; done".into(),
+        ],
+        ..Default::default()
+    };
+    let all = serde_json::to_string(&BTreeMap::from([("p", slow)])).unwrap();
+    std::fs::write(folder(h, "t").join("services.json"), all).unwrap();
+    service::keep(h, &cfg);
+    assert!(service::running(h, "t", "p").is_some());
+    std::thread::sleep(Duration::from_millis(200));
+    // the background process, which looks after it all the time
+    let (h2, c2) = (h.clone(), cfg.clone());
+    let end = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let e2 = end.clone();
+    let keeper = std::thread::spawn(move || {
+        while !e2.load(std::sync::atomic::Ordering::Relaxed) {
+            service::keep(&h2, &c2);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    });
+    uninstall(h, "t", false).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    end.store(true, std::sync::atomic::Ordering::Relaxed);
+    keeper.join().unwrap();
+    let pids = std::fs::read_to_string(folder(h, "t").join("data/pids")).unwrap();
+    let left: Vec<&str> = pids
+        .lines()
+        .filter(|p| Path::new("/proc").join(p).join("exe").exists())
+        .collect();
+    left.iter().for_each(|p| {
+        let _ = Command::new("kill").args(["-9", p]).status();
+    });
+    assert_eq!((pids.lines().count(), left.len()), (1, 0));
 }

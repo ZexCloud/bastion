@@ -131,6 +131,7 @@ pub enum FormId {
     Engine,
     SudoDocker,
     PluginAdd,
+    Buckets,
     /// the plugin's id
     PluginSettings(String),
     RemovePlugin(String),
@@ -219,7 +220,9 @@ pub enum Modal {
     Router(usize),
     /// the ready-made apps
     Ready(usize),
-    /// plugins that come with Bastion
+    /// restart everything (`R`)
+    Restart(usize),
+    /// plugins from the buckets
     PluginReady(usize),
     /// may this plugin be installed?
     PluginAsk(Box<bastion_core::plugins::Candidate>),
@@ -275,6 +278,9 @@ pub struct App {
     pub files: crate::files::FilesView,
     pub boxes: crate::containers::View,
     pub plugs: crate::plugins::Plugs,
+    pub restart: crate::restart::Restart,
+    /// open the dashboard again after closing it
+    pub reopen: bool,
     pub iface_grep: bastion_core::filter::Grep,
     pub tunnels: Vec<bastion_core::tunnels::Tunnel>,
     pub tunnels_polled: Instant,
@@ -423,6 +429,8 @@ impl App {
             files: Default::default(),
             boxes: Default::default(),
             plugs: Default::default(),
+            restart: Default::default(),
+            reopen: false,
             ifaces: vec![],
             rates: HashMap::new(),
             hist: HashMap::new(),
@@ -501,6 +509,10 @@ impl App {
         if saving && !keeps_positions(&self.cfg, &new) {
             return;
         }
+        // a plugin opening a port is no news
+        let mut same = self.cfg.clone();
+        same.plugins.open.clone_from(&new.plugins.open);
+        let quiet = saving || same.same_as(&new);
         self.cfg_stamp = now;
         self.cfg = new;
         let _ = crate::theme::apply(&self.cfg.ui.theme, &self.cfg.ui.colors);
@@ -509,7 +521,7 @@ impl App {
         }
         net::clamp(self);
         self.health.changed();
-        if !saving {
+        if !quiet {
             self.say(
                 "settings were changed outside this dashboard: reloaded",
                 true,
@@ -692,6 +704,7 @@ impl App {
             crate::containers::tick(self);
         }
         crate::plugins::tick(self);
+        crate::restart::tick(self);
         if self.module == Module::Files && self.modal_is_none() {
             crate::files::autoload(self);
         }
@@ -826,6 +839,10 @@ impl App {
                 crate::plugins::key_ask(self, c, k);
                 return;
             }
+            Modal::Restart(sel) => {
+                crate::restart::key(self, sel, k);
+                return;
+            }
             Modal::Backups(sel) => {
                 crate::backups::key(self, sel, k);
                 return;
@@ -955,6 +972,10 @@ impl App {
             }
             KeyCode::Char('B') => {
                 crate::backups::open(self);
+                return;
+            }
+            KeyCode::Char('R') => {
+                crate::restart::open(self);
                 return;
             }
             KeyCode::Char('U') => {
@@ -1141,8 +1162,9 @@ impl App {
             Modal::Guide => crate::guide::draw(self, f, area),
             Modal::Health(sel) => crate::health::draw(self, f, area, *sel),
             Modal::Ready(sel) => crate::containers::draw_ready(f, area, *sel),
-            Modal::PluginReady(sel) => crate::plugins::draw_ready(f, area, *sel),
+            Modal::PluginReady(sel) => crate::plugins::draw_ready(self, f, area, *sel),
             Modal::PluginAsk(c) => crate::plugins::draw_ask(self, f, area, c),
+            Modal::Restart(sel) => crate::restart::draw(self, f, area, *sel),
             Modal::Backups(sel) => crate::backups::draw(self, f, area, *sel),
             Modal::Router(sel) => net::router::draw(self, f, area, *sel),
             Modal::Groups(sel) => net::groups::draw_modal(self, f, area, *sel),
@@ -1401,6 +1423,7 @@ impl App {
                 ("Tab/⇧Tab", "goal"),
                 ("T", "theme"),
                 ("U", "updates"),
+                ("R", "restart all"),
             ];
             if self.module == Module::Networking {
                 h.push(("←/→", "section"));

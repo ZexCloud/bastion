@@ -8,7 +8,7 @@ use crate::{
 };
 use anyhow::Result;
 use bastion_core::plugins::{
-    self as core, Candidate, Installed, Manifest, Perm, READY,
+    self as core, Candidate, Installed, Manifest, Perm, bucket,
     host::{Theme, Wish},
     live::Live,
 };
@@ -27,6 +27,7 @@ use ratatui::{
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     str::FromStr,
+    sync::mpsc,
     time::Duration,
 };
 
@@ -39,6 +40,11 @@ pub struct Plugs {
     /// the list as it was, to stay in the same section when it changes
     ids: Vec<String>,
     theme: Theme,
+    /// what the buckets have, and those that could not be read
+    offers: Vec<bucket::Offer>,
+    unread: Vec<String>,
+    looking: Option<mpsc::Receiver<(Vec<bucket::Offer>, Vec<String>)>>,
+    looked: bool,
 }
 
 /// A plugin's section that was opened.
@@ -152,6 +158,21 @@ pub fn theme_changed(app: &App) {
 
 pub fn tick(app: &mut App) {
     theme_changed(app);
+    if let Some(r) = app.plugs.looking.as_ref().map(|rx| rx.try_recv()) {
+        match r {
+            Ok((offers, unread)) => {
+                app.plugs.offers = offers;
+                app.plugs.unread = unread;
+                app.plugs.looking = None;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => app.plugs.looking = None,
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    } else if app.module == Module::Plugins && !app.plugs.looked && !app.cfg.plugins.list.is_empty()
+    {
+        // is there something newer?
+        look(app);
+    }
     let ids: Vec<String> = app
         .cfg
         .plugins
@@ -804,7 +825,7 @@ fn permissions(p: &[String], new: &[String]) -> Vec<Line<'static>> {
 
 pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
     let [top, low] = Layout::vertical([Constraint::Min(8), Constraint::Length(13)]).areas(r);
-    let title = "Plugins   n examples · a add · Enter open · e settings · space on/off · u update · d remove · l log";
+    let title = "Plugins   n get plugins · a from elsewhere · Enter open · e settings · space on/off · u update · d remove · l log";
     let list = &app.cfg.plugins.list;
     if list.is_empty() {
         let l = vec![
@@ -815,7 +836,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             ),
             Line::raw(""),
             Line::raw(
-                "  Press n for two examples, or a to add one from GitHub, a web address or a file.",
+                "  Press n to choose from the list, or a to add one from GitHub, a web address or a file.",
             ),
             Line::raw(""),
             Line::from(vec![
@@ -872,7 +893,10 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
             let (icon, name) = self::title(app, i);
             Row::new(vec![
                 Cell::from(format!("{icon} {name}")).style(bold(text())),
-                Cell::from(p.version.clone()).style(dim()),
+                match newer(app, p) {
+                    Some(v) => Cell::from(format!("↑ {v}: u")).style(Style::new().fg(good())),
+                    None => Cell::from(p.version.clone()).style(dim()),
+                },
                 Cell::from(p.kind.title()).style(Style::new().fg(if p.kind == core::Kind::Wasm {
                     good()
                 } else {
@@ -936,7 +960,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
 
 pub fn key(app: &mut App, k: KeyEvent) {
     match k.code {
-        KeyCode::Char('n') => return app.modal = Modal::PluginReady(0),
+        KeyCode::Char('n') => return open_ready(app),
         KeyCode::Char('a') => {
             app.modal = Modal::Form(
                 FormId::PluginAdd,
@@ -1132,22 +1156,77 @@ pub fn submit_remove(app: &mut App, id: &str, f: &mut Form) -> Result<()> {
     Ok(())
 }
 
+/// Read the buckets' lists, on a thread of its own.
+fn look(app: &mut App) {
+    let (tx, rx) = mpsc::channel();
+    let cfg = app.cfg.clone();
+    app.plugs.looking = Some(rx);
+    app.plugs.looked = true;
+    std::thread::spawn(move || tx.send(bucket::offers(&cfg)));
+}
+
+fn open_ready(app: &mut App) {
+    look(app);
+    app.modal = Modal::PluginReady(0);
+}
+
+/// A newer version in the bucket it came from.
+fn newer<'a>(app: &'a App, p: &Installed) -> Option<&'a str> {
+    let o = app.plugs.offers.iter().find(|o| o.source() == p.source)?;
+    let v = o.entry.version.as_str();
+    bastion_core::selfupdate::is_newer(v, &p.version).then_some(v)
+}
+
+pub fn submit_buckets(app: &mut App, f: &mut Form) -> Result<()> {
+    let mut v = vec![];
+    for s in f.get(0).split([',', ' ']).filter(|s| !s.is_empty()) {
+        let b = bucket::tidy(s)?;
+        if !v.contains(&b) && b != bucket::OWN {
+            v.push(b);
+        }
+    }
+    app.cfg.plugins.buckets = v;
+    app.save();
+    open_ready(app);
+    Ok(())
+}
+
 pub fn key_ready(app: &mut App, sel: usize, k: KeyEvent) {
+    let n = app.plugs.offers.len();
     match k.code {
         KeyCode::Esc | KeyCode::Char('q') => {}
         KeyCode::Down | KeyCode::Char('j') => {
-            app.modal = Modal::PluginReady((sel + 1).min(READY.len() - 1))
+            app.modal = Modal::PluginReady((sel + 1).min(n.saturating_sub(1)))
         }
         KeyCode::Up | KeyCode::Char('k') => app.modal = Modal::PluginReady(sel.saturating_sub(1)),
-        KeyCode::Enter => {
-            let id = READY[sel].0;
-            fetch(app, format!("bastion:{id}"), None)
+        KeyCode::Char('b') => {
+            app.modal = Modal::Form(
+                FormId::Buckets,
+                Form::new(
+                    "Buckets: lists of plugins others keep",
+                    vec![Field::text(
+                        "Besides Bastion's own",
+                        app.cfg.plugins.buckets.join(", "),
+                        "owner/name on GitHub, several with commas · take one out to forget it",
+                    )],
+                ),
+            )
+        }
+        KeyCode::Enter if n > 0 => {
+            let o = &app.plugs.offers[sel.min(n - 1)];
+            if o.entry.file().is_none() {
+                let m = format!("{} is not made for this kind of processor", o.entry.name);
+                app.modal = Modal::PluginReady(sel);
+                return app.say(m, false);
+            }
+            let from = o.source();
+            fetch(app, from, None)
         }
         _ => app.modal = Modal::PluginReady(sel),
     }
 }
 
-fn boxed(f: &mut Frame, area: Rect, title: &str, l: Vec<Line>, w: u16) {
+pub fn boxed(f: &mut Frame, area: Rect, title: &str, l: Vec<Line>, w: u16) {
     let w = w.min(area.width);
     let p = Paragraph::new(l).wrap(Wrap { trim: false });
     let h = (p.line_count(w.saturating_sub(2)) as u16 + 2).min(area.height);
@@ -1161,34 +1240,76 @@ fn boxed(f: &mut Frame, area: Rect, title: &str, l: Vec<Line>, w: u16) {
     f.render_widget(p.block(panel(title, true)), r);
 }
 
-pub fn draw_ready(f: &mut Frame, area: Rect, sel: usize) {
+pub fn draw_ready(app: &App, f: &mut Frame, area: Rect, sel: usize) {
+    let all = &app.plugs.offers;
+    let sel = sel.min(all.len().saturating_sub(1));
     let mut l = vec![Line::raw("")];
-    for (i, (id, kind, about)) in READY.iter().enumerate() {
-        let on = i == sel;
+    if all.is_empty() {
+        l.push(Line::raw(if app.plugs.looking.is_some() {
+            "   looking…"
+        } else {
+            "   there are no plugins in the buckets"
+        }));
+    }
+    let several = !app.cfg.plugins.buckets.is_empty();
+    // each takes two lines
+    let room = (area.height.saturating_sub(8) as usize / 2).max(1);
+    for (i, o) in all
+        .iter()
+        .enumerate()
+        .skip((sel + 1).saturating_sub(room))
+        .take(room)
+    {
+        let (on, e) = (i == sel, &o.entry);
+        let have = app
+            .cfg
+            .plugins
+            .get(&e.id)
+            .filter(|p| p.source == o.source());
+        let (kind, c) = match e.file() {
+            Some((core::Kind::Wasm, _)) => ("sandboxed", good()),
+            Some((core::Kind::Native, _)) => ("native", warn()),
+            None => ("not for this processor", dim_c()),
+        };
         l.push(Line::from(vec![
             Span::styled(if on { " ▌ " } else { "   " }, bold(accent())),
             Span::styled(
-                format!("{id:<12}"),
+                format!("{:<19}", e.name),
                 if on { bold(text()) } else { Style::new() },
             ),
+            Span::styled(format!("{:<9}", e.version), dim()),
+            Span::styled(format!("{kind:<10}"), Style::new().fg(c)),
             Span::styled(
-                format!("{:<11}", kind.title()),
-                Style::new().fg(if *kind == core::Kind::Wasm {
-                    good()
-                } else {
-                    warn()
-                }),
+                match have {
+                    Some(p) if newer(app, p).is_some() => " an update for yours",
+                    Some(_) => " ✓ you have it",
+                    None => "",
+                },
+                Style::new().fg(good()),
             ),
-            Span::styled(*about, dim()),
+            Span::styled(
+                if several {
+                    format!("  from {}", o.bucket)
+                } else {
+                    String::new()
+                },
+                dim(),
+            ),
         ]));
+        let about: String = e.about.chars().take(84).collect();
+        l.push(Line::styled(format!("   {about}"), dim()));
+    }
+    for e in &app.plugs.unread {
+        l.push(Line::styled(format!("   ✗ {e}"), Style::new().fg(bad())));
     }
     l.push(Line::raw(""));
     l.push(hints(&[
         ("↑/↓", "choose"),
         ("Enter", "get it"),
+        ("b", "buckets"),
         ("Esc", "close"),
     ]));
-    boxed(f, area, "Example plugins", l, 90);
+    boxed(f, area, "Get plugins", l, 92);
 }
 
 pub fn key_ask(app: &mut App, c: Box<Candidate>, k: KeyEvent) {
@@ -1224,7 +1345,7 @@ pub fn draw_ask(app: &App, f: &mut Frame, area: Rect, c: &Candidate) {
         Line::styled(format!(" from {}", c.source), dim()),
         Line::styled(
             if c.checked {
-                " ✓ the file matches the checksum published with it"
+                " ✓ the file matches the checksum published for it"
             } else if c.source.starts_with('/') {
                 " a file on this machine"
             } else {

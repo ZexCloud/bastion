@@ -1,7 +1,7 @@
 //! Programs a plugin keeps running. Written down in `plugins/<id>/services.json`; the background
 //! process starts them after a reboot and when they end.
 
-use super::{folder, log_path, valid_id};
+use super::{folder, valid_id};
 use crate::{
     config::Config,
     ddns::now,
@@ -25,6 +25,9 @@ pub struct Spec {
     pub program: String,
     pub args: Vec<String>,
     pub env: Vec<String>,
+    /// it takes commands on its standard input
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub input: bool,
 }
 
 /// What was started last, in `run/`.
@@ -45,6 +48,88 @@ fn list_file(h: &Home, id: &str) -> PathBuf {
 }
 fn state_file(h: &Home, id: &str, name: &str) -> PathBuf {
     h.run_dir().join(format!("plugin-{id}--{name}.json"))
+}
+
+/// What it prints goes here; the plugin's own log stays readable that way.
+fn log_file(h: &Home, id: &str, name: &str) -> PathBuf {
+    h.log_dir().join(format!("plugin-{id}--{name}.log"))
+}
+/// The pipe its commands go through.
+fn pipe_file(h: &Home, id: &str, name: &str) -> PathBuf {
+    h.run_dir().join(format!("plugin-{id}--{name}.in"))
+}
+
+/// Type a line into it.
+pub fn input(h: &Home, id: &str, name: &str, text: &str) -> Result<()> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    // a pipe takes this much in one piece
+    if text.chars().any(char::is_control) || text.len() > 4000 {
+        bail!("one line of at most 4000 characters");
+    }
+    let s = state(h, id, name);
+    if !valid_id(name) || !alive(&s) {
+        bail!("'{name}' is not running");
+    }
+    if !s.spec.input {
+        bail!("'{name}' was not started with \"input\"");
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        // an error instead of waiting for a program that does not read
+        .custom_flags(nix::libc::O_NONBLOCK)
+        .open(pipe_file(h, id, name))
+        .and_then(|mut f| f.write_all(format!("{text}\n").as_bytes()))
+        .with_context(|| format!("'{name}' does not listen"))
+}
+
+/// The last lines it printed.
+pub fn printed(h: &Home, id: &str, name: &str, n: usize) -> Result<Vec<String>> {
+    if !valid_id(name) {
+        bail!("the name must be lowercase letters, digits and -");
+    }
+    Ok(tail(&log_file(h, id, name), n))
+}
+
+/// The last lines of a file that may be large.
+pub(super) fn tail(p: &std::path::Path, n: usize) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut b = vec![];
+    if let Ok(mut f) = std::fs::File::open(p) {
+        let len = f.metadata().map_or(0, |m| m.len());
+        let _ = f.seek(SeekFrom::Start(len.saturating_sub(256 << 10)));
+        let _ = f.read_to_end(&mut b);
+    }
+    let s = String::from_utf8_lossy(&b);
+    let l: Vec<String> = s.lines().map(crate::service::strip_ansi).collect();
+    l[l.len().saturating_sub(n)..].to_vec()
+}
+
+/// What its programs printed, each under its name.
+pub fn logs(h: &Home, id: &str, n: usize) -> Vec<String> {
+    let mut v = vec![];
+    for name in load(h, id).keys() {
+        let l = tail(&log_file(h, id, name), n);
+        if !l.is_empty() {
+            v.push(format!("--- its program '{name}':"));
+            v.extend(l);
+        }
+    }
+    v
+}
+
+pub fn delete_logs(h: &Home, id: &str) {
+    for name in load(h, id).keys() {
+        let _ = std::fs::remove_file(log_file(h, id, name));
+    }
+}
+
+/// A program that runs for months must not fill the disk. It appends, so it goes on at the start.
+fn trim(h: &Home, id: &str, name: &str) {
+    let p = log_file(h, id, name);
+    if std::fs::metadata(&p).is_ok_and(|m| m.len() > 8 << 20) {
+        let rest = tail(&p, 1000).join("\n") + "\n";
+        let _ = std::fs::write(&p, rest);
+    }
 }
 
 fn load(h: &Home, id: &str) -> BTreeMap<String, Spec> {
@@ -89,7 +174,22 @@ fn start(h: &Home, id: &str, name: &str, spec: &Spec, fails: u32) -> Result<()> 
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_path(h, id))?;
+        .open(log_file(h, id, name))?;
+    let stdin = if spec.input {
+        let p = pipe_file(h, id, name);
+        // a new one: nothing typed for the one before
+        let _ = std::fs::remove_file(&p);
+        nix::unistd::mkfifo(&p, nix::sys::stat::Mode::from_bits_truncate(0o600))
+            .with_context(|| format!("making {}", p.display()))?;
+        // open for both, so that it never sees an end
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&p)?
+            .into()
+    } else {
+        Stdio::null()
+    };
     let mut c = Command::new(&spec.program);
     for e in &spec.env {
         if let Some((k, v)) = e.split_once('=') {
@@ -99,7 +199,7 @@ fn start(h: &Home, id: &str, name: &str, spec: &Spec, fails: u32) -> Result<()> 
     let mut child = c
         .args(&spec.args)
         .current_dir(folder(h, id).join("data"))
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(log.try_clone()?)
         .stderr(log)
         .process_group(0) // outlives us
@@ -122,7 +222,8 @@ fn end(h: &Home, id: &str, name: &str) {
     if alive(&s) {
         let g = Pid::from_raw(s.pid as i32);
         let _ = killpg(g, Signal::SIGTERM);
-        for _ in 0..50 {
+        // some have a lot to save
+        for _ in 0..300 {
             if !alive(&s) {
                 break;
             }
@@ -133,6 +234,7 @@ fn end(h: &Home, id: &str, name: &str) {
         }
     }
     let _ = std::fs::remove_file(state_file(h, id, name));
+    let _ = std::fs::remove_file(pipe_file(h, id, name));
 }
 
 pub fn set(h: &Home, id: &str, name: &str, spec: Spec) -> Result<()> {
@@ -183,6 +285,34 @@ pub fn stop_all(h: &Home, id: &str) {
     }
 }
 
+/// End those of all these plugins. None starts again until the answer is dropped.
+#[must_use]
+pub fn hold<'a>(h: &Home, ids: impl Iterator<Item = &'a str>) -> Option<std::fs::File> {
+    let l = lock(h).ok();
+    for id in ids {
+        for n in load(h, id).keys() {
+            end(h, id, n);
+        }
+    }
+    l
+}
+
+/// End and start those that run. Returns their names and what went wrong.
+pub fn restart(h: &Home, id: &str) -> Vec<(String, Result<()>)> {
+    let Ok(_l) = lock(h) else { return vec![] };
+    load(h, id)
+        .iter()
+        .map(|(n, spec)| {
+            end(h, id, n);
+            (n.clone(), start(h, id, n, spec, 0))
+        })
+        .collect()
+}
+
+pub fn names(h: &Home, id: &str) -> Vec<String> {
+    load(h, id).into_keys().collect()
+}
+
 /// Start what should run and does not.
 pub fn keep(h: &Home, cfg: &Config) {
     for p in cfg.plugins.list.iter().filter(|p| p.enabled) {
@@ -197,6 +327,7 @@ pub fn keep(h: &Home, cfg: &Config) {
         for (n, spec) in &load(h, &p.name) {
             let s = state(h, &p.name, n);
             if alive(&s) {
+                trim(h, &p.name, n);
                 continue;
             }
             // one that ends again and again is started less and less often

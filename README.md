@@ -251,16 +251,23 @@ Run other people's apps, each closed off in its own container, with a name and H
 * **Data** of the folders listed under "Data" survives updates and is part of the backups; each app is stopped for a moment while it is saved. A folder of this server (`/srv/music:/music`) can be used too, but is not backed up. System folders and Docker's own socket are refused.
 * **Changes and updates** (`e`, `u`) put a new container next to the old one. If the new one does not stay up for three seconds, the old one comes back and the reason is shown.
 * **Ports:** the web page is only reachable through the HTTP proxy. "More ports" are open to everybody, and Docker opens them past the system's firewall (ufw and the like).
-* **Rest:** `space` on/off, `l` log, `R` restart, `x` shell inside, `d` remove (keeps the data unless you say otherwise), `t` removes unused images, `o` lists containers made without Bastion, which it never touches. From the shell: `bastion apps`, `bastion apps update [NAME]`.
+* **Rest:** `space` on/off, `l` log, `r` restart, `x` shell inside, `d` remove (keeps the data unless you say otherwise), `t` removes unused images, `o` lists containers made without Bastion, which it never touches. From the shell: `bastion apps`, `bastion apps update [NAME]`.
 * On a small machine watch the memory shown per app, and set a limit under "Memory" for hungry ones.
 
 **Another engine than Docker:** everything goes through a small interface (`engine.rs`). A program that speaks Docker's API only needs its socket set under `p`; any other needs one `impl Engine`. Apps, addresses and backups stay as they are.
 
 ## Plugins (F7)
 
-A plugin adds a section of its own, listed after F7. `n` shows two examples, `a` adds one from
-`owner/name` on GitHub (its newest release), an https address or a file. `space` switches one off with
-everything it runs, `e` opens its settings, `u` updates it, `d` removes it.
+A plugin adds a section of its own, listed after F7. `n` shows what there is to get, `a` adds one from
+elsewhere: `owner/name` on GitHub (its newest release), an https address or a file. `space` switches one
+off with everything it runs, `e` opens its settings, `u` updates it, `d` removes it.
+
+**Buckets.** The list under `n` comes from [ZexCloud/bastion-plugins](https://github.com/ZexCloud/bastion-plugins):
+one repository for many plugins, like the buckets of Scoop. `b` there adds other people's buckets. Every
+file is checked against the checksum in the list, and F7 says when a bucket has something newer.
+
+**In Bastion's bucket:** Minecraft (a server with [Pumpkin](https://pumpkinmc.org), in Rust), Services (what
+systemd runs), Pulse (live graphs).
 
 There are two kinds:
 
@@ -274,12 +281,21 @@ There are two kinds:
 A permission to run a program is only as harmless as that program, above all when Bastion runs as root;
 `!` marks the ones to think about.
 
-A plugin may also work while the dashboard is closed, keep programs running, give them an address, and
-report problems under `!`. A file that changed since you installed it is not run. Plugins and what they
+A plugin may also work while the dashboard is closed, keep programs running, give them an address, open
+ports on the router, and report problems under `!`. A file that changed since you installed it is not run. Plugins and what they
 keep are in the backups.
 
-On the command line: `bastion plugin [list|add|update|remove|on|off|set|log|new|check]`.
+On the command line: `bastion plugin [list|add|update|remove|on|off|set|log|bucket|new|check]`,
+e.g. `bastion plugin add pumpkin`.
 Writing one: [docs/plugins.md](docs/plugins.md); `bastion plugin new my-plugin` starts a Rust one.
+
+## Restart everything: `R`
+
+`R` anywhere lists what runs: proxies, open ports, DNS server, git server, Mail & Cloud, containers, plugins'
+programs and the background process, plus the dashboard itself after an update. `Enter` restarts all of it in
+a sensible order, `space` leaves one out. What you stopped stays stopped, and tunnels are not touched, since
+you may be connected through one. If something does not start again, the others still get their turn and the
+reason is shown. From the shell: `bastion restart`, or `bastion restart girust` for one.
 
 ## Backups: `B`
 
@@ -329,7 +345,7 @@ The header shows `⚠ n problems` when the settings cannot work, and saving some
 
 ## Updating Bastion itself
 
-`bastion update` (or `U` in the dashboard) downloads the newest release from GitHub, checks it against the release's `SHA256SUMS`, and swaps it in (both `bastion` and `bst`). Running services are not touched; the background process is restarted so it runs the new code; restart the dashboard to use the new version.
+`bastion update` (or `U` in the dashboard) downloads the newest release from GitHub, checks it against the release's `SHA256SUMS`, and swaps it in (both `bastion` and `bst`). Running services are not touched; the background process is restarted so it runs the new code; `R` then restarts the dashboard and everything else.
 
 * **Stable releases only by default.** Turn on pre-releases in the `U` form, or `bastion update --prereleases on` (`off` to go back); `--pre` includes them for one run only.
 * `bastion update --check` only says whether something newer exists. `--force` reinstalls even if it is not newer.

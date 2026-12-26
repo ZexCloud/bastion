@@ -243,7 +243,7 @@ pub fn draw(app: &mut App, f: &mut Frame, r: Rect) {
         }
         l.push(hints(&[
             ("l", "log"),
-            ("R", "restart"),
+            ("r", "restart"),
             ("x", "shell inside"),
         ]));
     }
@@ -345,7 +345,7 @@ pub fn key(app: &mut App, k: KeyEvent) {
             app.cfg.containers.apps[i].enabled = !a.enabled;
             make(app, i);
         }
-        KeyCode::Char('R') => {
+        KeyCode::Char('r') => {
             let c = app.cfg.containers.engine.clone();
             app.spawn("restarting", move || {
                 let e = engine::open(&c)?;

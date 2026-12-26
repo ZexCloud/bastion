@@ -307,7 +307,7 @@ pub fn apply(h: &Home, u: &Update, how: Priv) -> Result<String> {
         };
     }
     Ok(format!(
-        "updated {} to {} (checksum ok): {}{extra}. Restart the dashboard to use it; services keep running",
+        "updated {} to {} (checksum ok): {}{extra}. R restarts the dashboard, and everything else if you like",
         u.current,
         u.tag,
         names.join(", ")

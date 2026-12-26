@@ -264,6 +264,8 @@ fn pack(out: &Path, dir: &Path, names: &[&str]) -> Result<()> {
     let o = Command::new("tar")
         .arg("-czf")
         .arg("-")
+        // what a plugin can fetch again
+        .args((names == ["plugins"]).then_some("--exclude=plugins/*/data/cache"))
         .arg("-C")
         .arg(dir)
         .arg("--")
@@ -423,7 +425,16 @@ fn make(h: &Home, cfg: &Config) -> Result<Set> {
             Part::Git => size(&cfg.girust.data_path(h)),
             // only the engine knows
             Part::Apps => 0,
-            Part::Plugins => size(&h.root.join("plugins")),
+            Part::Plugins => {
+                let all = h.root.join("plugins");
+                let again: u64 = cfg
+                    .plugins
+                    .list
+                    .iter()
+                    .map(|p| size(&all.join(&p.name).join("data/cache")))
+                    .sum();
+                size(&all).saturating_sub(again)
+            }
         })
         .sum::<u64>()
         + (50 << 20);
@@ -794,7 +805,7 @@ fn put_back(
     aside: &mut Aside,
 ) -> Result<()> {
     let mut cfg = Config::load(h)?;
-    let here = cfg.plugins.list.clone();
+    let here = cfg.plugins.clone();
     if want.contains(&Part::Settings) {
         for n in &SETTINGS {
             // a copy, since the settings file must never be missing
@@ -906,16 +917,16 @@ fn put_back(
         crate::apps::load_all(&mut cfg, &set.path.join(Part::Apps.file()))?;
         crate::apps::sync_rows(&mut cfg);
     }
+    // until the settings are in place too
+    let mut _held = None;
     if want.contains(&Part::Plugins) {
-        for p in &here {
-            crate::plugins::service::stop_all(h, &p.name);
-        }
+        _held = crate::plugins::service::hold(h, here.list.iter().map(|p| p.name.as_str()));
         aside.take(&h.root.join("plugins"))?;
         unpack(&set.path.join(Part::Plugins.file()), &h.root)?;
         cfg.plugins = old.plugins.clone();
     } else {
         // the files that are there stay the ones in use
-        cfg.plugins.list = here;
+        cfg.plugins = here;
     }
     if [Part::Settings, Part::Cloud, Part::Apps, Part::Plugins]
         .iter()
