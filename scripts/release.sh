@@ -13,6 +13,8 @@ desc="TUI control panel for a headless server: proxies, WireGuard, DNS, git host
 # hickory-dns publishes no programs, and one built with its usual options has no encrypted DNS
 hickory=0.26.4
 export CC_x86_64_unknown_linux_musl=gcc CC_aarch64_unknown_linux_musl=aarch64-linux-gnu-gcc
+# `cargo install` does not look into .cargo/config.toml
+export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=aarch64-linux-gnu-gcc
 
 for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
   cargo build --release --target $t
