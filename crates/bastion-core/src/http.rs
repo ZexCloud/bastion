@@ -136,6 +136,21 @@ pub fn get(url: &str, headers: &[(&str, &str)], extra: &[&str]) -> Result<Resp> 
     request("GET", url, headers, None, extra)
 }
 
+/// Did the other side just not answer well this time? Then asking again later may help, unlike with a
+/// wrong token.
+pub fn passing(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| {
+        let t = c.to_string();
+        let curl = t
+            .split_once("curl: (")
+            .and_then(|(_, r)| r.split_once(')'))
+            .and_then(|(n, _)| n.parse::<u32>().ok());
+        // no name, no connection, broken off, too slow, no TLS, an empty answer
+        curl.is_some_and(|n| [5, 6, 7, 16, 18, 28, 35, 52, 55, 56, 92].contains(&n))
+            || ["HTTP 429", "HTTP 5"].iter().any(|s| t.contains(s))
+    })
+}
+
 /// Percent-encode a query value.
 pub fn enc(s: &str) -> String {
     s.bytes()
@@ -146,4 +161,28 @@ pub fn enc(s: &str) -> String {
             b => format!("%{b:02X}"),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hiccup_is_not_a_mistake() {
+        let e = |s: &str| anyhow::anyhow!(s.to_string()).context("while asking");
+        for t in [
+            "curl: (28) Operation timed out after 30002 milliseconds with 0 bytes received",
+            "curl: (6) Could not resolve host: dynv6.com",
+            "dynv6: HTTP 502: bad gateway",
+        ] {
+            assert!(passing(&e(t)), "{t}");
+        }
+        for t in [
+            "dynv6: the token is not valid",
+            "curl: (60) SSL certificate problem",
+            "dynv6: HTTP 422: no",
+        ] {
+            assert!(!passing(&e(t)), "{t}");
+        }
+    }
 }

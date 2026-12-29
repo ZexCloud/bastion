@@ -64,6 +64,8 @@ pub struct State {
     /// unix seconds of the last look at the DNS records
     pub dns_at: u64,
     pub dns: Vec<Line>,
+    /// unix seconds since when the provider does not answer; 0 = it does
+    dns_silent: u64,
     /// records we added: type, name, value
     added: Vec<(String, String, String)>,
     /// can this connection reach other mail servers? Empty = not tested, "ok", or why not
@@ -429,6 +431,13 @@ fn zone_of(cfg: &Config) -> Result<Option<(Provider, records::Zone)>> {
     Ok(None)
 }
 
+/// Seconds between two looks at the records.
+const LOOK: u64 = 900;
+
+/// How long the provider may be silent before it is a problem.
+const SILENT: u64 = 3 * 3600;
+const UNCHECKED: &str = "the DNS records could not be checked";
+
 /// Make sure the records are at the DNS provider. What exists is never changed.
 pub fn publish(h: &Home, cfg: &Config) -> Result<Vec<Line>> {
     let c = &cfg.stalwart;
@@ -480,16 +489,36 @@ pub fn publish(h: &Home, cfg: &Config) -> Result<Vec<Line>> {
         }
         Ok(())
     })();
-    st.dns_at = now();
-    if let Err(e) = &made {
-        lines.push(Line {
-            ok: false,
-            text: format!("the DNS records could not be checked: {e:#}"),
-        });
-    }
-    st.dns = lines.clone();
+    settle(&mut st, made, lines, now());
     save_state(h, &st)?;
-    Ok(lines)
+    Ok(st.dns)
+}
+
+/// Keep what a look at the records found. A provider that does not answer for once says nothing about
+/// the records: what was known still holds, and nobody hears of it until it lasts.
+fn settle(st: &mut State, made: Result<()>, mut lines: Vec<Line>, now: u64) {
+    st.dns_at = now;
+    match made {
+        Ok(()) => st.dns_silent = 0,
+        Err(e) => {
+            if crate::http::passing(&e) {
+                if st.dns_silent == 0 {
+                    st.dns_silent = now;
+                }
+                if now.saturating_sub(st.dns_silent) < SILENT {
+                    st.dns.retain(|l| !l.text.starts_with(UNCHECKED));
+                    // again in five minutes
+                    st.dns_at = now.saturating_sub(LOOK - 300);
+                    return;
+                }
+            }
+            lines.push(Line {
+                ok: false,
+                text: format!("{UNCHECKED}: {e:#}"),
+            });
+        }
+    }
+    st.dns = lines;
 }
 
 /// Take back the records we added, so that nobody sends mail to closed doors.
@@ -524,7 +553,7 @@ pub fn tick(h: &Home, cfg: &Config) -> Result<()> {
     sync(h, cfg)?;
     if cfg.stalwart.mail
         && matches!(Service::Stalwart.status(h), Status::Running(_))
-        && now().saturating_sub(load_state(h).dns_at) >= 900
+        && now().saturating_sub(load_state(h).dns_at) >= LOOK
     {
         // keys are replaced every few months, and dynv6 has been seen losing records
         publish(h, cfg)?;
@@ -639,6 +668,12 @@ pub fn report(h: &Home, cfg: &Config) -> Vec<String> {
             .iter()
             .map(|l| format!("  {} {}", mark(l.ok), l.text)),
     );
+    if st.dns_silent != 0 && !st.dns.iter().any(|l| l.text.starts_with(UNCHECKED)) {
+        v.push(
+            "  (your DNS provider did not answer just now; Bastion asks again in five minutes)"
+                .into(),
+        );
+    }
     v.push(String::new());
     v.push("Sending (directly, without a relay)".into());
     v.push(match st.outbound.as_str() {
@@ -744,4 +779,43 @@ pub fn problems(h: &Home, cfg: &Config) -> Vec<String> {
         v.push("mail: port 25 to other servers seems blocked by your internet provider, so mail cannot be sent directly".into());
     }
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_silent_provider_is_no_problem_until_it_lasts() {
+        let slow = || Err(anyhow::anyhow!("curl: (28) Operation timed out"));
+        let good = || {
+            vec![Line {
+                ok: true,
+                text: "MX".into(),
+            }]
+        };
+        let bad = |st: &State| st.dns.iter().filter(|l| !l.ok).count();
+        let mut st = State::default();
+        let t = 1_000_000;
+        settle(&mut st, Ok(()), good(), t);
+        settle(&mut st, slow(), vec![], t + LOOK);
+        assert_eq!((st.dns.len(), bad(&st)), (1, 0));
+        // asked again soon
+        assert_eq!(t + LOOK + 300 - st.dns_at, LOOK);
+        settle(&mut st, slow(), vec![], t + LOOK + SILENT);
+        assert_eq!(bad(&st), 1);
+        settle(&mut st, Ok(()), good(), t + 2 * SILENT);
+        assert_eq!((st.dns_silent, bad(&st)), (0, 0));
+        // a wrong token is told at once
+        settle(
+            &mut st,
+            Err(anyhow::anyhow!("dynv6: the token is not valid")),
+            vec![],
+            t + 3 * SILENT,
+        );
+        assert_eq!(bad(&st), 1);
+        // what an older Bastion wrote down goes away
+        settle(&mut st, slow(), vec![], t + 4 * SILENT);
+        assert_eq!(bad(&st), 0);
+    }
 }

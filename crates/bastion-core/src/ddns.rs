@@ -471,6 +471,8 @@ pub fn run_entry(h: &Home, cfg: &Config, e: &Entry, force: bool, state: &mut Sta
                         next.message = format!("{} · added {}", next.message, added.join(", "));
                     }
                 }
+                // looked at again the next time
+                Err(err) if crate::http::passing(&err) && prev.names_at != 0 => next.names_at = 0,
                 Err(err) => {
                     next.ok = false;
                     next.names_at = 0;
