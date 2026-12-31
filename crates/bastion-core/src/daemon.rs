@@ -362,9 +362,9 @@ fn unit_arg(p: &std::path::Path) -> String {
     }
 }
 
-/// The systemd unit text for running the background process. `system` = the uid it runs as in a
+/// The systemd unit text for running the background process. `system` = who it runs as (name or number) in a
 /// unit for the whole machine; `None` = a unit of the user's own.
-pub fn unit_text(h: &Home, exe: &std::path::Path, system: Option<u32>) -> String {
+pub fn unit_text(h: &Home, exe: &std::path::Path, system: Option<&str>) -> String {
     let log = log_path(h).display().to_string().replace('%', "%%");
     // Not network-online.target: on some machines waiting for that takes minutes. Everything here
     // tries again by itself until the network is there.
@@ -416,6 +416,9 @@ fn systemctl(user: bool, args: &[&str]) -> Result<()> {
 /// logging in, runs as the owner of Bastion's folder, and needs root once (`how`).
 pub fn install_unit(h: &Home, system: bool, how: Priv) -> Result<String> {
     use std::os::unix::fs::{MetadataExt, chown};
+    if system && crate::helper::active() {
+        return crate::helper::ask(crate::helper::Job::Service, how);
+    }
     if !has_systemd() {
         bail!(
             "this machine does not use systemd: have its own boot scripts run `bastion daemon start`"
@@ -463,7 +466,7 @@ pub fn install_unit(h: &Home, system: bool, how: Priv) -> Result<String> {
         return Ok("installed as a user service. To start at boot without logging in, run once: sudo loginctl enable-linger $USER".into());
     }
     let unit = h.run_dir().join(UNIT_NAME);
-    std::fs::write(&unit, unit_text(h, &exe, Some(owner.uid())))?;
+    std::fs::write(&unit, unit_text(h, &exe, Some(&owner.uid().to_string())))?;
     let was_running = status(h).is_some();
     let up: Vec<Service> = Service::ALL
         .into_iter()
@@ -634,7 +637,7 @@ fn tidy_units(h: &Home) {
         && let (Some(owner), Ok(exe)) = (crate::procs::owner(h), own_exe())
     {
         let p = unit_dir().join(UNIT_NAME);
-        let new = unit_text(h, &exe, Some(owner));
+        let new = unit_text(h, &exe, Some(&owner.to_string()));
         if std::fs::read_to_string(&p).is_ok_and(|old| old != new)
             && std::fs::write(&p, new).is_ok()
         {

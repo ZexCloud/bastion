@@ -34,6 +34,18 @@ pub struct Terminals {
     jobs: Vec<(String, String)>,
 }
 
+/// A service account's own "shell" only says no.
+fn shell() -> String {
+    std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.ends_with("/nologin") && !s.ends_with("/false"))
+        .unwrap_or_else(|| {
+            let bash = "/bin/bash";
+            let there = std::path::Path::new(bash).exists();
+            if there { bash } else { "/bin/sh" }.into()
+        })
+}
+
 fn spawn(cmd: Option<&str>, rows: u16, cols: u16) -> anyhow::Result<Session> {
     let pty = native_pty_system();
     let pair = pty.openpty(PtySize {
@@ -48,9 +60,10 @@ fn spawn(cmd: Option<&str>, rows: u16, cols: u16) -> anyhow::Result<Session> {
             b.args(["-c", c]);
             b
         }
-        None => CommandBuilder::new(std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into())),
+        None => CommandBuilder::new(shell()),
     };
     b.env("TERM", "xterm-256color");
+    b.env("SHELL", shell());
     if let Ok(h) = std::env::var("HOME") {
         b.cwd(h);
     }

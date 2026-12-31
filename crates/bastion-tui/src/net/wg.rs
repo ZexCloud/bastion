@@ -439,6 +439,9 @@ pub fn key(app: &mut App, k: KeyEvent) {
                 }
             };
             let action = if ifc.is_up() { "down" } else { "up" };
+            if bastion_core::selfupdate::uid() != 0 {
+                return as_root(app, action, &ifc.name);
+            }
             app.spawn(&format!("wg-quick {action} {}", ifc.name), move || {
                 wg::wg_quick(action, &conf).map(|_| format!("{} is {action}", ifc.name))
             });
@@ -526,7 +529,10 @@ pub fn rewrite(app: &mut App, i: usize) {
     };
     match ifc.write_conf(&app.home) {
         Ok(conf) => {
-            if ifc.is_up() {
+            if ifc.is_up() && bastion_core::selfupdate::uid() != 0 {
+                let name = ifc.name.clone();
+                as_root(app, "sync", &name)
+            } else if ifc.is_up() {
                 match wg::reload(&ifc.name, &conf) {
                     Ok(()) => app.say("saved · applied to the running tunnel", true),
                     Err(e) => app.say(format!("saved, but live reload failed: {e:#}"), false),
@@ -543,4 +549,48 @@ pub fn rewrite(app: &mut App, i: usize) {
         }
         Err(e) => app.say(format!("{e:#}"), false),
     }
+}
+
+/// Tunnels belong to the kernel, so switching one takes root: ask for the sudo password.
+fn as_root(app: &mut App, action: &str, name: &str) {
+    use bastion_core::selfupdate::{Access, Priv, sudo_state};
+    match sudo_state() {
+        Access::Direct | Access::Passwordless => run(app, action, name, Priv::NoPrompt),
+        Access::NeedsPassword => {
+            app.modal = Modal::Form(
+                FormId::SudoTunnel(action.into(), name.into()),
+                Form::new(
+                    "sudo password",
+                    vec![Field::secret(
+                        "Password",
+                        if action == "sync" {
+                            "to change the running tunnel too. Used once, never saved"
+                        } else {
+                            "to switch the tunnel on or off. Used once for sudo, never saved"
+                        },
+                    )],
+                ),
+            );
+        }
+        Access::NoSudo => app.say(
+            "switching a tunnel needs root, and sudo is not available",
+            false,
+        ),
+    }
+}
+
+fn run(app: &mut App, action: &str, name: &str, how: bastion_core::selfupdate::Priv) {
+    let Some(i) = app.cfg.wireguard.interfaces.iter().find(|i| i.name == name) else {
+        return app.say("that tunnel is gone", false);
+    };
+    let (conf, a, n) = (i.render_server(), action.to_string(), name.to_string());
+    app.spawn(&format!("tunnel {name}: {action}"), move || {
+        wg::tunnel(&a, &n, &conf, how)
+    });
+}
+
+pub fn submit_sudo(app: &mut App, action: &str, name: &str, f: &mut Form) -> Result<()> {
+    let how = crate::account::password(app, f, 0)?;
+    run(app, action, name, how);
+    Ok(())
 }

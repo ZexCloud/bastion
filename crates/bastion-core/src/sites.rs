@@ -140,7 +140,15 @@ pub fn starter(folder: &Path, title: &str, text: &str) -> Result<()> {
     }
     let body = format!("<p class=\"text\">{}</p>", escape(text));
     std::fs::write(&index, page(&escape(title), &body))
-        .with_context(|| format!("writing {}", index.display()))
+        .with_context(|| format!("writing {}", index.display()))?;
+    if crate::account::inside() {
+        // who may open Bastion may also put files here
+        use std::os::unix::fs::PermissionsExt;
+        let set = |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+        set(folder, 0o2775)?;
+        set(&index, 0o664)?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------- server

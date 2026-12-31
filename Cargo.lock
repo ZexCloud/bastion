@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "bastion"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "anyhow",
  "bastion-core",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "bastion-core"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "age",
  "anyhow",
@@ -348,7 +348,7 @@ dependencies = [
 
 [[package]]
 name = "bastion-plugin"
-version = "0.25.1"
+version = "0.26.0"
 dependencies = [
  "ratatui",
  "serde",
@@ -4149,6 +4149,7 @@ version = "1.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 dependencies = [
+ "serde",
  "zeroize_derive",
 ]
 

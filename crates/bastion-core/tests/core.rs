@@ -590,7 +590,7 @@ fn systemd_unit_runs_the_daemon_with_this_home() {
     assert!(u.contains("WantedBy=default.target"));
     assert!(u.contains("Restart=on-failure"));
     let s =
-        bastion_core::daemon::unit_text(&h, std::path::Path::new("/usr/bin/bastion"), Some(1000));
+        bastion_core::daemon::unit_text(&h, std::path::Path::new("/usr/bin/bastion"), Some("1000"));
     assert!(!u.contains("User=") && s.contains("User=1000\n") && s.contains("KillMode=process"));
     assert!(s.contains("WantedBy=multi-user.target"));
 }

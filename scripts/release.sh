@@ -46,7 +46,7 @@ Architecture: $debarch
 Installed-Size: $size
 Maintainer: ZexCloud <https://github.com/ZexCloud>
 Homepage: https://github.com/ZexCloud/bastion
-Recommends: curl, tar
+Recommends: curl, tar, sudo, libcap2-bin
 Description: $desc
  Static binary (no dependencies). Run \`bastion\` or \`bst\`.
 EOF

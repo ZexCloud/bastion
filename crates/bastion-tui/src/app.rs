@@ -178,6 +178,12 @@ pub enum FormId {
     SudoPorts,
     /// the sudo password for the service that starts Bastion at boot
     SudoService,
+    /// run Bastion as a service account?
+    Account,
+    /// who may open it
+    Members,
+    /// the sudo password for a tunnel: up | down | sync, its name
+    SudoTunnel(String, String),
 }
 
 #[derive(Clone)]
@@ -352,6 +358,8 @@ fn keeps_positions(old: &Config, new: &Config) -> bool {
 
 /// Results of background work.
 pub enum Job {
+    /// the service account is there: open the dashboard again, as it
+    Moved,
     Done(String),
     Failed(String),
     /// the report of the end-to-end checks
@@ -602,6 +610,10 @@ impl App {
             self.busy = None;
             match j {
                 Job::Done(s) => self.say(s, true),
+                Job::Moved => {
+                    self.reopen = true;
+                    self.quit = true;
+                }
                 Job::Failed(s) => self.say(s, false),
                 Job::Checked(lines) => {
                     self.modal = Modal::Text {
@@ -1005,6 +1017,10 @@ impl App {
             }
             KeyCode::Char('R') => {
                 crate::restart::open(self);
+                return;
+            }
+            KeyCode::Char('W') => {
+                crate::account::open(self);
                 return;
             }
             KeyCode::Char('U') => {
@@ -1455,6 +1471,7 @@ impl App {
                 ("T", "theme"),
                 ("U", "updates"),
                 ("R", "restart all"),
+                ("W", "access"),
             ];
             if self.module == Module::Networking {
                 h.push(("←/→", "section"));

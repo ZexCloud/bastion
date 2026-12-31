@@ -1,3 +1,4 @@
+mod account;
 mod app;
 mod backups;
 mod containers;
@@ -39,12 +40,26 @@ struct Cli {
     /// Where Bastion keeps its config, binaries and logs [env: BASTION_HOME, default ~/.bastion]
     #[arg(long, global = true)]
     home: Option<PathBuf>,
+    /// set by the command that opened this one
+    #[arg(long, hide = true)]
+    helper: Option<PathBuf>,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Give Bastion an account of its own on this machine (asks for sudo; do not run it with sudo)
+    Setup {
+        /// take it away again; the account and its files stay
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Who may open Bastion, when it has an account of its own
+    Access {
+        #[command(subcommand)]
+        action: Option<AccessCmd>,
+    },
     /// Show what is running (headless)
     Status,
     /// Test every website and port from name to app, and list settings that cannot work
@@ -134,6 +149,16 @@ enum Cmd {
         #[command(subcommand)]
         action: AddonCmd,
     },
+}
+
+#[derive(Subcommand)]
+enum AccessCmd {
+    /// Show them (default)
+    List,
+    /// Let a user of this machine open Bastion
+    Add { user: String },
+    /// No longer
+    Remove { user: String },
 }
 
 #[derive(Subcommand)]
@@ -356,14 +381,41 @@ fn provision(home: &Home, cfg: &mut Config) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    // these belong to the person who types them: root jobs of their own, and files where they are
+    match &cli.cmd {
+        Some(Cmd::Setup { remove }) => return setup(cli.home.as_deref(), *remove),
+        Some(Cmd::Access { action }) => return access(action.as_ref()),
+        Some(Cmd::Plugin {
+            action:
+                Some(
+                    PluginCmd::New { .. }
+                    | PluginCmd::Check { .. }
+                    | PluginCmd::Bucket {
+                        action: Some(BucketCmd::Make { .. }),
+                    },
+                ),
+        }) => {}
+        _ => {
+            if let Some(code) =
+                bastion_core::account::enter(cli.home.as_deref(), cli.helper.as_deref())?
+            {
+                std::process::exit(code);
+            }
+        }
+    }
     let home = Home::discover(cli.home.as_deref());
+    let new = !home.config_file().exists()
+        && cli.home.is_none()
+        && std::env::var_os("BASTION_HOME").is_none();
     home.ensure()?;
     if let Err(e) = Config::upgrade(&home) {
         eprintln!("settings: {e:#}");
     }
     let mut cfg = Config::load(&home)?;
     match cli.cmd {
-        None => run_tui(home, cfg),
+        None => run_tui(home, cfg, new),
+        // done above
+        Some(Cmd::Setup { .. } | Cmd::Access { .. }) => Ok(()),
         Some(Cmd::Status) => {
             for s in Service::ALL {
                 match s.status(&home) {
@@ -1266,7 +1318,43 @@ fn plugin_cmd(home: &Home, mut cfg: Config, action: Option<PluginCmd>) -> Result
     Ok(())
 }
 
-fn run_tui(home: Home, cfg: Config) -> Result<()> {
+fn setup(home: Option<&std::path::Path>, remove: bool) -> Result<()> {
+    use bastion_core::{account, selfupdate::Priv};
+    if remove {
+        println!("{}", account::remove(Priv::Tty)?);
+        return Ok(());
+    }
+    // again = repair
+    if account::load().is_none() {
+        account::possible(&Home::discover(home))?;
+    }
+    let me = account::person();
+    println!("{}", account::install(me.as_deref(), Priv::Tty)?);
+    match me {
+        Some(m) => println!("{m} may open it: type bastion"),
+        None => println!("let someone open it: bastion access add NAME"),
+    }
+    Ok(())
+}
+
+fn access(action: Option<&AccessCmd>) -> Result<()> {
+    use bastion_core::{account, selfupdate::Priv};
+    match action {
+        None | Some(AccessCmd::List) => {
+            if account::load().is_none() {
+                anyhow::bail!("Bastion has no account of its own here yet: bastion setup");
+            }
+            account::members().iter().for_each(|m| println!("{m}"));
+        }
+        Some(AccessCmd::Add { user }) => println!("{}", account::allow(user, true, Priv::Tty)?),
+        Some(AccessCmd::Remove { user }) => {
+            println!("{}", account::allow(user, false, Priv::Tty)?)
+        }
+    }
+    Ok(())
+}
+
+fn run_tui(home: Home, cfg: Config, new: bool) -> Result<()> {
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     // restore the terminal even on panic
@@ -1280,6 +1368,9 @@ fn run_tui(home: Home, cfg: Config) -> Result<()> {
     let mut app = app::App::new(home, cfg);
     if let Some(e) = theme_err {
         app.say(e, false);
+    }
+    if new {
+        account::first(&mut app);
     }
     let res = (|| -> Result<()> {
         while !app.quit {
@@ -1304,6 +1395,10 @@ fn run_tui(home: Home, cfg: Config) -> Result<()> {
     drop(app);
     res?;
     if again {
+        if bastion_core::helper::active() {
+            // the command that opened this one does it, as its owner
+            std::process::exit(bastion_core::account::AGAIN);
+        }
         use std::os::unix::process::CommandExt;
         let e = std::process::Command::new(bastion_core::selfupdate::own_exe()?)
             .args(std::env::args_os().skip(1))

@@ -440,6 +440,19 @@ impl Engine for Docker {
 
 /// Install Docker with the system's own packages, start it, and let this user use it.
 pub fn install_docker(how: crate::selfupdate::Priv) -> Result<String> {
+    if crate::helper::active() {
+        return crate::helper::ask(crate::helper::Job::Docker, how);
+    }
+    let user = if crate::selfupdate::uid() == 0 {
+        String::new()
+    } else {
+        std::env::var("USER").unwrap_or_default()
+    };
+    install_docker_for(&user, how)
+}
+
+/// `user` may use it from then on.
+pub(crate) fn install_docker_for(user: &str, how: crate::selfupdate::Priv) -> Result<String> {
     let script = r#"set -e
 if ! command -v dockerd >/dev/null 2>&1 && [ ! -x /usr/sbin/dockerd ]; then
   if command -v apt-get >/dev/null; then
@@ -454,21 +467,18 @@ if [ -d /run/systemd/system ]; then systemctl enable --now docker
 elif command -v rc-service >/dev/null; then rc-update add docker default; rc-service docker start
 fi
 [ -z "$1" ] || usermod -aG docker "$1""#;
-    let user = if crate::selfupdate::uid() == 0 {
-        String::new()
-    } else {
-        std::env::var("USER").unwrap_or_default()
-    };
     let args: Vec<std::ffi::OsString> = vec![
         "sh".into(),
         "-c".into(),
         script.into(),
         "bastion-docker".into(),
-        user.clone().into(),
+        user.into(),
     ];
     crate::selfupdate::sudo_run(&args, how).context("installing Docker")?;
     Ok(if user.is_empty() {
         "Docker is ready".into()
+    } else if user == crate::account::NAME {
+        "Docker is ready: close Bastion and open it again to use it".into()
     } else {
         format!("Docker is ready; log out and in again, so that {user} may use it")
     })

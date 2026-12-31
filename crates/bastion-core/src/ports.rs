@@ -459,15 +459,7 @@ pub fn blocked_port(h: &Home, cfg: &Config) -> Option<u16> {
 /// Let the installed proxy programs use ports below 1024 (`setcap`, as root). The right is lost
 /// when a program is replaced, and `blocked_port` then offers this again.
 pub fn grant_low_ports(h: &Home, how: crate::selfupdate::Priv) -> Result<String> {
-    let mut args: Vec<std::ffi::OsString> = [
-        "sh",
-        "-c",
-        r#"for f in "$@"; do setcap cap_net_bind_service=+ep "$f" || exit 1; done"#,
-        "bastion-setcap",
-    ]
-    .map(Into::into)
-    .into();
-    let fixed = args.len();
+    let mut files = vec![];
     for s in [
         Service::Rpxy,
         Service::RpxyL4,
@@ -475,12 +467,31 @@ pub fn grant_low_ports(h: &Home, how: crate::selfupdate::Priv) -> Result<String>
         Service::Hickory,
     ] {
         if let Some(b) = s.binary(h) {
-            args.push(std::fs::canonicalize(b)?.into());
+            files.push(std::fs::canonicalize(b)?);
         }
     }
-    if args.len() == fixed {
+    if files.is_empty() {
         bail!("no proxy is installed yet (HTTP or L4 tab, i)");
     }
+    if crate::helper::active() {
+        return crate::helper::ask(crate::helper::Job::Ports(files), how);
+    }
+    allow_low(&files, how)
+}
+
+pub(crate) fn allow_low(
+    files: &[std::path::PathBuf],
+    how: crate::selfupdate::Priv,
+) -> Result<String> {
+    let mut args: Vec<std::ffi::OsString> = [
+        "sh",
+        "-c",
+        r#"PATH=/usr/sbin:/usr/bin:/sbin:/bin; for f in "$@"; do setcap cap_net_bind_service=+ep "$f" || exit 1; done"#,
+        "bastion-setcap",
+    ]
+    .map(Into::into)
+    .into();
+    args.extend(files.iter().map(Into::into));
     crate::selfupdate::sudo_run(&args, how).context(
         "could not allow the low ports (is setcap installed? package libcap2-bin or libcap)",
     )?;

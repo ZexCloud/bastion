@@ -12,6 +12,7 @@ impl Home {
         let root = explicit
             .map(Path::to_path_buf)
             .or_else(|| std::env::var_os("BASTION_HOME").map(PathBuf::from))
+            .or_else(crate::account::home)
             .unwrap_or_else(|| {
                 let base = std::env::var_os("HOME")
                     .map(PathBuf::from)

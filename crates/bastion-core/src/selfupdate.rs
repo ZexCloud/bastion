@@ -122,6 +122,7 @@ pub fn check(prereleases: bool) -> Result<Option<Update>> {
 }
 
 /// How the new files get into a folder that may belong to root.
+#[derive(Clone)]
 pub enum Priv {
     /// write them ourselves
     Direct,
@@ -134,7 +135,7 @@ pub enum Priv {
 }
 
 /// What it takes to replace the installed program.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Access {
     /// we can write the folder
     Direct,
@@ -147,7 +148,7 @@ pub enum Access {
 }
 
 fn install_dir() -> Result<std::path::PathBuf> {
-    let exe = std::fs::canonicalize(std::env::current_exe()?)?;
+    let exe = std::fs::canonicalize(own_exe()?)?;
     Ok(exe
         .parent()
         .context("cannot find where Bastion is installed")?
@@ -181,7 +182,11 @@ pub fn sudo_state() -> Access {
     if uid() == 0 {
         return Access::Direct;
     }
-    if Command::new("sudo").arg("-V").output().is_err() {
+    if let Some(a) = crate::helper::access() {
+        return a;
+    }
+    // a service account has no password to ask for
+    if crate::account::inside() || Command::new("sudo").arg("-V").output().is_err() {
         return Access::NoSudo;
     }
     if sudo_ok(&["-n", "true"]) {
@@ -191,9 +196,21 @@ pub fn sudo_state() -> Access {
     }
 }
 
+/// The same, for later: that sudo remembers a password just now does not count.
+pub(crate) fn sudo_state_lasting() -> Access {
+    match sudo_state() {
+        Access::Passwordless if !sudo_ok(&["-k", "-n", "true"]) => Access::NeedsPassword,
+        a => a,
+    }
+}
+
 /// Is this the user's sudo password? (Also starts sudo's own short "remember me" window.)
 pub fn check_password(pw: &str) -> Result<()> {
     use std::io::Write;
+    if crate::helper::active() {
+        let p = Priv::Password(pw.to_string().into());
+        return crate::helper::ask(crate::helper::Job::Check, p).map(|_| ());
+    }
     let mut c = Command::new("sudo")
         .args(["-S", "-p", "", "-v"])
         .stdin(std::process::Stdio::piped())
@@ -213,12 +230,37 @@ pub fn check_password(pw: &str) -> Result<()> {
 
 /// Download, verify and swap in the new program(s). Returns what happened.
 pub fn apply(h: &Home, u: &Update, how: Priv) -> Result<String> {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = install_dir()?;
-    let exe = std::fs::canonicalize(std::env::current_exe()?)?;
+    if crate::helper::active() {
+        let job = crate::helper::Job::Update { tag: u.tag.clone() };
+        return crate::helper::ask(job, how);
+    }
     let work = h.root.join("build").join("bastion-self");
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work)?;
+    let names = swap(&work, u, how)?;
+    let _ = std::fs::remove_dir_all(&work);
+    // the background process runs the old code until it is restarted
+    let mut extra = String::new();
+    if crate::daemon::status(h).is_some() {
+        let _ = crate::daemon::stop(h);
+        extra = match crate::daemon::start(h) {
+            Ok(_) => " · background process restarted".into(),
+            Err(e) => format!(" · could not restart the background process: {e:#}"),
+        };
+    }
+    Ok(format!(
+        "updated {} to {} (checksum ok): {}{extra}. R restarts the dashboard, and everything else if you like",
+        u.current,
+        u.tag,
+        names.join(", ")
+    ))
+}
+
+/// Download into `work`, verify, and put in place. Returns the names of what was replaced.
+pub(crate) fn swap(work: &std::path::Path, u: &Update, how: Priv) -> Result<Vec<String>> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = install_dir()?;
+    let exe = std::fs::canonicalize(own_exe()?)?;
     let archive = work.join("archive");
     run(
         Command::new("curl")
@@ -296,22 +338,7 @@ pub fn apply(h: &Home, u: &Update, how: Priv) -> Result<String> {
         }
         how => sudo_install(&files, how)?,
     }
-    let _ = std::fs::remove_dir_all(&work);
-    // the background process runs the old code until it is restarted
-    let mut extra = String::new();
-    if crate::daemon::status(h).is_some() {
-        let _ = crate::daemon::stop(h);
-        extra = match crate::daemon::start(h) {
-            Ok(_) => " · background process restarted".into(),
-            Err(e) => format!(" · could not restart the background process: {e:#}"),
-        };
-    }
-    Ok(format!(
-        "updated {} to {} (checksum ok): {}{extra}. R restarts the dashboard, and everything else if you like",
-        u.current,
-        u.tag,
-        names.join(", ")
-    ))
+    Ok(names)
 }
 
 /// One sudo call that copies every file next to its destination and renames it into place.
@@ -335,6 +362,9 @@ fn sudo_install(files: &[(std::path::PathBuf, std::path::PathBuf)], how: Priv) -
 /// Run one command as root.
 pub fn sudo_run(args: &[std::ffi::OsString], how: Priv) -> Result<()> {
     use std::io::Write;
+    if crate::helper::active() {
+        bail!("this cannot be done as root from the dashboard");
+    }
     if uid() == 0 {
         let o = Command::new(&args[0]).args(&args[1..]).output()?;
         if !o.status.success() {
@@ -376,6 +406,16 @@ pub fn sudo_run(args: &[std::ffi::OsString], how: Priv) -> Result<()> {
         if why.is_empty() {
             bail!("it did not work ({})", o.status);
         }
+        if [
+            "is not allowed to",
+            "not in the sudoers",
+            "may not run sudo",
+        ]
+        .iter()
+        .any(|w| why.contains(w))
+        {
+            bail!("your user may not use sudo on this machine: an administrator has to do this");
+        }
         bail!("{why}");
     }
     Ok(())
@@ -383,8 +423,7 @@ pub fn sudo_run(args: &[std::ffi::OsString], how: Priv) -> Result<()> {
 
 /// Who runs this program (0 = root).
 pub fn uid() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self").map_or(u32::MAX, |m| m.uid())
+    nix::unistd::geteuid().as_raw()
 }
 
 /// The path of this program. After an update the running one is gone from the disk, and Linux then

@@ -4,6 +4,7 @@
 //! module so it can be used, tested and shipped independently of the others.
 //! The TUI is only a client of this crate, and so is the headless CLI.
 
+pub mod account;
 pub mod acme;
 pub mod apps;
 pub mod auto;
@@ -19,6 +20,7 @@ pub mod files;
 pub mod filter;
 pub mod girust;
 pub mod groups;
+pub mod helper;
 pub mod homedns;
 pub mod http;
 pub mod install;

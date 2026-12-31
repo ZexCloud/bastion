@@ -62,7 +62,7 @@ Inside the terminal goal every key goes to the program; `Alt+←/→` switches t
 
 ## Honest limits (v0.1)
 
-* Bringing a WireGuard tunnel up uses the kernel through `wg-quick` and needs root. A pure-Rust userspace backend
+* Bringing a WireGuard tunnel up uses the kernel through `wg-quick` and needs root: Bastion asks for your sudo password. A pure-Rust userspace backend
   (boringtun) is planned. Applying DNS to the system also needs root.
 * Downloading rpxy / rpxy-l4 shells out to `curl` and `tar`.
 * **DNS for your home** (DNS server tab, `f`): one form, and your devices get ads blocked and [OpenNIC](https://opennic.org) names (`.libre`, `.geek`, `.o` ...) found.
@@ -139,6 +139,26 @@ Free HTTPS certificates through ACME with the **DNS-01 challenge**: no inbound p
 * In HTTP proxy, choose HTTPS = **managed cert** and put the certificate name in "Cert file"; rpxy picks the renewed files up by itself. Files live in `~/.bastion/acme/certs/<name>/` (private key mode 0600).
 * Tested end to end against Pebble (the Let's Encrypt test server) with a wildcard and with two names; the real Let's Encrypt, ZeroSSL, dynv6, DuckDNS and Cloudflare endpoints have not been exercised yet.
 
+## An account of its own (recommended for a server)
+
+The first time you open Bastion on a machine it asks how it should run. **Its own account** is the choice for a server:
+
+* Bastion and everything it hosts run as the user `bastion`: not as root and not as you. Nobody can log in as that user. If one of the hosted programs is broken into, it finds neither root nor your files.
+* Everything is kept in `/var/lib/bastion`, which others on the machine cannot read, and starts at boot.
+* Whoever is in the group `bastion` opens it by typing `bastion` or `bst`, **without `sudo`**. They do not have to be an administrator. `W` in the dashboard, or `bastion access add NAME`, lets somebody in. Members can also put files into the site folders in `/var/lib/bastion/sites`.
+* **Only what needs root asks for your sudo password:** updates, the right to use ports 80 and 443 (`F`), installing Docker, switching WireGuard tunnels, and who may open Bastion.
+
+How the root part works: the `bastion` command you typed stays open as you, and opens the dashboard as the service account. When something needs root, the dashboard passes your password to it, and it runs `sudo`. It takes only the jobs in that list, no commands, and only from the dashboard it opened itself.
+
+Later, or without the dashboard: `W`, or `bastion setup` (it asks for the password by itself). `bastion setup --remove` takes the service and the way in away and keeps the account and its files. It needs systemd and `sudo`, and is meant for a machine where Bastion is new: a Bastion that is in use is not moved. To take one along, make a backup (`B`) and restore it on the new machine.
+
+Good to know:
+
+* Bastion's Terminal section is a shell of the service account, so `sudo` does not work in it.
+* Folders in your own home are usually closed to the service account. Put websites into `/var/lib/bastion/sites` or, say, `/srv`.
+* **Docker** weakens this: who may use Docker can become root. The account only gets it when you install Docker from Bastion.
+* Someone who runs `bastion --home ~/.bastion` still gets a separate Bastion of their own.
+
 ## Running the chores at boot
 
 Dynamic DNS and certificate renewal need something that runs regularly. Pick one:
@@ -148,7 +168,7 @@ Dynamic DNS and certificate renewal need something that runs regularly. Pick one
 * **Your own scheduler:** `bastion tick` does one pass of everything that is due and exits. Example cron line: `* * * * * bastion --home ~/.bastion tick`. Or a systemd timer that runs the same command every minute. Passes never overlap (a lock file), so mixing with the daemon is safe.
 * **Built-in fallback:** `bastion daemon start` (also started by `bastion apply`) runs a detached process. It does not survive a reboot by itself.
 
-`--home` matters if you do not use `~/.bastion`. The service is untested on a real boot; a reboot was only simulated.
+`--home` matters if you do not use `~/.bastion`.
 
 ## ZeroSSL
 

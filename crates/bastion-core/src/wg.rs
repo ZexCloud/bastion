@@ -311,3 +311,86 @@ pub fn reload(iface: &str, conf: &std::path::Path) -> Result<()> {
     }
     Ok(())
 }
+
+/// What `wg-quick` runs or changes beyond the tunnel is not for us to pass on.
+fn plain(conf: &str) -> bool {
+    const KEYS: [&str; 9] = [
+        "privatekey",
+        "address",
+        "listenport",
+        "publickey",
+        "presharedkey",
+        "allowedips",
+        "endpoint",
+        "persistentkeepalive",
+        "",
+    ];
+    conf.lines().all(|l| {
+        let l = l.split('#').next().unwrap_or("").trim();
+        let key = l.split('=').next().unwrap_or("").trim().to_lowercase();
+        matches!(l, "" | "[Interface]" | "[Peer]") || !key.is_empty() && KEYS.contains(&&*key)
+    })
+}
+
+/// `up`, `down` or `sync` (new settings without dropping connections) as root, through sudo.
+pub fn tunnel(
+    action: &str,
+    name: &str,
+    conf: &str,
+    how: crate::selfupdate::Priv,
+) -> Result<String> {
+    if crate::helper::active() {
+        let job = crate::helper::Job::Tunnel {
+            action: action.into(),
+            name: name.into(),
+            conf: conf.into(),
+        };
+        return crate::helper::ask(job, how);
+    }
+    let fine = |c: char| c.is_ascii_alphanumeric() || "_-".contains(c);
+    if name.is_empty() || name.len() > 15 || name.starts_with('-') || !name.chars().all(fine) {
+        bail!("'{name}' cannot be the name of a tunnel");
+    }
+    if !matches!(action, "up" | "down" | "sync") || !plain(conf) {
+        bail!("only plain tunnels can be switched from here");
+    }
+    const SCRIPT: &str = r#"set -e; umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
+command -v wg-quick >/dev/null || { echo "install wireguard-tools" >&2; exit 1; }
+d=/run/bastion-wg; mkdir -p "$d"; cat "$3" > "$d/$2.conf"
+if [ "$1" = sync ]; then
+  wg-quick strip "$d/$2.conf" > "$d/$2.new"; wg syncconf "$2" "$d/$2.new"; rm -f "$d/$2.new"
+else wg-quick "$1" "$d/$2.conf"; fi"#;
+    crate::helper::with_file("conf", conf, |f| {
+        let mut a: Vec<std::ffi::OsString> = ["sh", "-c", SCRIPT, "bastion-tunnel", action, name]
+            .map(Into::into)
+            .into();
+        a.push(f.into());
+        crate::selfupdate::sudo_run(&a, how)
+    })?;
+    Ok(match action {
+        "sync" => "saved and applied to the running tunnel".into(),
+        a => format!("{name} is {a}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tunnel_cannot_bring_commands_along() {
+        let ok = "# Generated\n[Interface]\nPrivateKey = a=\nAddress = 10.0.0.1/24\nListenPort = 5\n\n# ann\n[Peer]\nPublicKey = b=\nAllowedIPs = 10.0.0.2/32\n";
+        assert!(plain(ok));
+        for bad in [
+            "PostUp = sh",
+            "postup=sh",
+            " PreDown = x",
+            "SaveConfig = true",
+            "DNS = 1.1.1.1",
+            "x",
+        ] {
+            assert!(!plain(&format!("{ok}{bad}\n")), "{bad}");
+        }
+    }
+}
